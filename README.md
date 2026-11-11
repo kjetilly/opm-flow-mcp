@@ -1,0 +1,344 @@
+# opm-flow-mcp
+
+A stdio MCP server for OPM Flow. It is a uv project built on the official `mcp` Python SDK (2.x, `MCPServer`).
+
+| Tool | What it does |
+|---|---|
+| `validate_deck` | Runs `build/opm-common/bin/opmi` on a deck. Returns `valid`, the error message, the stage that failed (`parse_deck`, `eclipse_state`, `schedule`, `summary_config`) and log messages. |
+| `run_deck` | Runs `build/opm-simulators/bin/flow` in the background and returns a `run_id` straight away. Pass `wait=true` to block until it finishes. Optional: `output_dir`, `extra_args`. |
+| `simulation_status` | Reads the `.DBG` file and returns the state (`starting`/`initializing`/`running`/`completed`/`failed`), the current day and date, the report step and the progress in %. |
+| `simulation_result` | Reads the `.DBG` file and returns the last well report (production, injection and cumulative tables per field/group/well), the end-of-run statistics (timesteps, iterations, timings) and the error summary. |
+
+You can point `simulation_status` and `simulation_result` at a run in three ways: `run_id`, `dbg_path`, or `deck_path` with an optional `output_dir`. The last two also work for runs this server did not start.
+
+## How it is meant to be used
+
+The server lets an AI assistant work on OPM Flow decks itself. It checks a deck, fixes it, runs it, watches the run and reads the numbers back, all without anyone switching to a terminal. The assistant runs the server as a subprocess and talks to it over stdin/stdout. You keep working in plain language:
+
+> *"Validate `opm-data/spe1/SPE1CASE1_WRONG.DATA`, fix whatever is wrong, run it, and tell me the field's cumulative oil production."*
+
+To answer that, the assistant does the following:
+
+1. Calls `validate_deck`. The result says the deck fails at `parse_deck` because of the unknown keyword `EQLDIMSWRONG` on line 31.
+2. Opens the deck, changes the keyword to `EQLDIMS` and calls `validate_deck` again, which now passes.
+3. Calls `run_deck` and gets a `run_id` back straight away.
+4. Calls `simulation_status` every so often while the run goes on (`running`, 43 %, …).
+5. Once the status is `completed`, calls `simulation_result` and reads `OIL PROD` for `FIELD` from the cumulative table (45 898 MSTB).
+
+Each tool does one step that is cheap to check. The model decides what to do with each result: fix the deck and validate again, keep waiting, give up on a failed run, or compare results. The server only runs the binaries and turns their text output into structured JSON, so it does no reasoning itself.
+
+### Architecture
+
+```mermaid
+flowchart LR
+    subgraph Client["MCP client (e.g. Claude Code)"]
+        LLM["LLM / agent"]
+    end
+
+    subgraph Server["opm-flow-mcp (Python, MCPServer)"]
+        direction TB
+        Tools["Tools<br/>validate_deck · run_deck<br/>simulation_status · simulation_result"]
+        Invoke["_invoke()<br/>logging + worker thread"]
+        Runs[("RUNS registry<br/>run_id → process")]
+        Parser["DBG / PRT / opmi<br/>output parsers"]
+        Tools --> Invoke
+        Invoke --> Runs
+        Invoke --> Parser
+    end
+
+    subgraph OPM["OPM binaries (build/)"]
+        OPMI["opmi<br/>(opm-common)"]
+        FLOW["flow<br/>(opm-simulators)"]
+    end
+
+    subgraph Files["Output directory"]
+        DBG[".DBG"]
+        PRT[".PRT"]
+        OUT["*.flow_stdout.log"]
+        ECL["EGRID / UNRST / SMSPEC / …"]
+    end
+
+    LOG[("logs/opm_flow_mcp.log")]
+
+    LLM <-->|JSON-RPC over stdio| Tools
+    Invoke -- "subprocess.run (blocking)" --> OPMI
+    Invoke -- "subprocess.Popen (background)" --> FLOW
+    FLOW --> DBG & PRT & OUT & ECL
+    Parser -- reads --> DBG & PRT
+    Invoke -. writes .-> LOG
+```
+
+### A typical session
+
+The sequence below is the "fix, run and report" example from above, message by message. Polling is the agent's choice. The server never pushes progress to the client.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant Agent as LLM agent (MCP client)
+    participant MCP as opm-flow-mcp
+    participant opmi
+    participant flow
+    participant DBG as SPE1CASE1.DBG
+
+    User->>Agent: "Validate, fix, run and report cumulative oil"
+    Agent->>MCP: validate_deck(deck_path)
+    MCP->>opmi: opmi SPE1CASE1_WRONG.DATA
+    opmi-->>MCP: rc=1, "Unknown keyword: EQLDIMSWRONG"
+    MCP-->>Agent: valid=false, failed_stage=parse_deck, errors=[…line 31…]
+
+    Note over Agent: Agent edits the deck<br/>(EQLDIMSWRONG → EQLDIMS)
+    Agent->>MCP: validate_deck(deck_path)
+    MCP->>opmi: opmi SPE1CASE1.DATA
+    opmi-->>MCP: rc=0, all stages complete
+    MCP-->>Agent: valid=true
+
+    Agent->>MCP: run_deck(deck_path)
+    MCP->>flow: Popen flow --output-dir=… (background)
+    MCP-->>Agent: run_id=9231eec0daf5
+    activate flow
+    flow->>DBG: report steps, time steps, well reports …
+
+    loop until state ∉ {starting, initializing, running}
+        Agent->>MCP: simulation_status(run_id)
+        MCP->>DBG: parse
+        MCP-->>Agent: state=running, day 1550/3650 (42 %)
+    end
+
+    flow->>DBG: "End of simulation" + statistics
+    deactivate flow
+    Agent->>MCP: simulation_status(run_id)
+    MCP-->>Agent: state=completed, 100 %
+    Agent->>MCP: simulation_result(run_id)
+    MCP->>DBG: parse final well report + statistics
+    MCP-->>Agent: tables, performance, message counts
+    Agent-->>User: "FIELD cumulative oil: 45 898 MSTB after 123 timesteps"
+```
+
+### Run states reported by `simulation_status`
+
+`simulation_status` works the state out each time it is called. It looks at the DBG file (does it exist, has the main loop started, is there an `End of simulation` marker or an `Error summary`) and, for runs this server started, at the flow process (still running, or its exit code).
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> starting: run_deck (DBG not written yet)
+    starting --> initializing: DBG exists, deck being set up
+    initializing --> running: "Starting main simulation loop"
+    running --> running: new report / time step
+    running --> completed: "End of simulation"
+    initializing --> failed: process exits rc≠0
+    running --> failed: process exits rc≠0
+    running --> exited: process exits rc=0 without end marker
+    completed --> [*]
+    failed --> [*]
+    exited --> [*]
+
+    note right of failed
+        Runs looked up by dbg_path / deck_path
+        (no process handle): an Error summary
+        without "End of simulation" ⇒ failed,
+        neither ⇒ running_or_interrupted
+    end note
+```
+
+### What `validate_deck` checks
+
+`opmi` reads the deck through the same opm-common input pipeline that flow uses, but runs no simulation. `validate_deck` reports which stage failed, so the agent can tell a syntax error (`parse_deck`) from, for example, a well defined against a cell that doesn't exist (`schedule`).
+
+```mermaid
+flowchart TD
+    A([deck_path]) --> B{file exists?}
+    B -- no --> E1[/ToolError: Deck file not found/]
+    B -- yes --> P["parse_deck<br/>Parser::parseFile"]
+    P -- ok --> S["eclipse_state<br/>grid, properties, PVT"]
+    S -- ok --> SC["schedule<br/>wells, controls, events"]
+    SC -- ok --> SU["summary_config<br/>SUMMARY section"]
+    SU -- ok --> OK([valid = true])
+    P -- error --> F
+    S -- error --> F
+    SC -- error --> F
+    SU -- error --> F
+    F([valid = false<br/>failed_stage + errors])
+```
+
+### Other ways to use it
+
+- **Debugging a deck:** have the agent validate and fix in a loop, then explain each fix.
+- **Parameter studies:** have the agent copy a base deck, change a keyword (a well rate, a permeability multiplier), start several `run_deck` calls in parallel, then compare `simulation_result` across the runs. Each run gets its own output directory and `run_id`.
+- **Watching long runs:** start a large case with `run_deck` and keep working. Ask now and then for its status. If the server restarts, use `dbg_path` to check the same run without a `run_id`.
+- **Checking runs from elsewhere:** `simulation_status` and `simulation_result` also read DBG files from runs started outside the server, such as by hand, from a script or on CI.
+- **Checks in scripts or CI:** use any MCP client, such as the SDK's `Client` (see the test), to validate decks before merging, or to check a regression case's final cumulative totals.
+- **Teaching:** a student asks in plain language what a deck does, what a keyword error means or why a run failed. The agent answers from the real output of opmi and flow.
+
+### Limitations
+
+- **Results:** `simulation_result` returns the *last* well report and the end-of-run statistics. For full time series, read the SMSPEC/UNSMRY files in the output directory, for example with `opm.io` or `resdata`.
+- **Restarts:** the `run_id` registry is kept in memory and is lost when the server restarts. flow is started in its own session, so a run keeps going after the server exits; check it later with `dbg_path`.
+- **Cancelling:** there is no tool to cancel a run yet. Use `kill <pid>` with the `pid` that `run_deck` returned.
+- **Scope:** everything runs on the local machine. `extra_args` takes flow options (`--…`) only. There is no MPI launch (`mpirun`) yet.
+
+## How Claude Code talks to the server
+
+Three parties are involved, and the model never talks to the server directly:
+
+- **The model (Claude)** sees only the *descriptions* of the tools: name, docstring and input schema. When it wants to use one, it answers with a structured *tool-use request* and stops there.
+- **The harness (Claude Code)** owns the connection. It starts the server, asks it which tools it has, checks your permission settings, sends each tool call to the server and puts the result back into the conversation.
+- **The MCP server (`opm_flow_mcp.py`)** is an ordinary local process. It gets requests on **stdin**, answers on **stdout** and runs `opmi`/`flow` as child processes.
+
+```mermaid
+flowchart LR
+    U(["You"]) -- prompt --> M
+    subgraph CC["Claude Code (harness)"]
+        M["Claude model<br/>sees tool descriptions,<br/>emits tool-use requests"]
+        H["MCP client<br/>process mgmt · permissions ·<br/>JSON-RPC framing"]
+        M -- "tool_use<br/>mcp__opm-flow__run_deck {…}" --> H
+        H -- "tool_result {…}" --> M
+    end
+    H -- "stdin: JSON-RPC request<br/>(one JSON object per line)" --> S
+    S -- "stdout: JSON-RPC response" --> H
+    S -. "stderr: free text<br/>(not protocol)" .-> H
+    subgraph P["Child process started by Claude Code"]
+        S["opm-flow-mcp<br/>(uv run …)"]
+    end
+    S -- subprocess --> O["opmi / flow"]
+```
+
+### Transport: JSON-RPC 2.0 over stdio
+
+MCP's *stdio transport* is very simple. Each message is one line of UTF-8 JSON in [JSON-RPC 2.0](https://www.jsonrpc.org/specification) format:
+
+- **Requests** have an `id` and a `method`, and get exactly one response with the same `id`: either a `result` or an `error`.
+- **Notifications** have no `id` and get no response.
+- **stdout belongs to the protocol.** One stray `print()` to stdout would corrupt the stream. That is why this server logs to a file, and the only thing it prints is one line to stderr when it starts.
+- **Lifetime:** the server runs for as long as the harness keeps the pipe open. When Claude Code exits, it closes stdin, the server's read loop ends, and the log gets a `shutting down` line.
+
+### Lifecycle of a session
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Model as Claude (model)
+    participant CC as Claude Code (MCP client)
+    participant Srv as opm-flow-mcp (stdio)
+    participant Bin as opmi / flow
+
+    Note over CC,Srv: 1. Startup: when Claude Code starts (or on /mcp reconnect)
+    CC->>Srv: spawn: uv run --directory … opm-flow-mcp
+    CC->>Srv: initialize {protocolVersion, clientInfo, capabilities}
+    Srv-->>CC: {serverInfo, capabilities.tools, instructions}
+    CC->>Srv: notifications/initialized
+    CC->>Srv: tools/list
+    Srv-->>CC: 4 tools with description + inputSchema + outputSchema
+    CC->>Model: tool definitions added to the model's context<br/>(mcp__opm-flow__validate_deck, …)
+
+    Note over Model,Bin: 2. A tool call: repeated as often as the model wants
+    Model->>CC: tool_use: mcp__opm-flow__validate_deck {deck_path}
+    CC->>CC: permission check (prompt / allow-list)
+    CC->>Srv: tools/call {name: "validate_deck", arguments: {…}}
+    Srv->>Bin: opmi deck.DATA
+    Bin-->>Srv: exit code + stdout/stderr
+    Srv-->>CC: {content: [text], structuredContent: {…}, isError}
+    CC->>Model: tool_result (the content)
+    Model->>Model: decide next step (fix deck, run, poll, answer)
+
+    Note over CC,Srv: 3. Shutdown: when Claude Code exits
+    CC->>Srv: close stdin / terminate
+```
+
+### The actual messages
+
+These messages were recorded from this server, with long values shortened. The handshake:
+
+```jsonc
+// Claude Code → server
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"…"}}}
+// server → Claude Code
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"opm-flow","version":"0.2.0"},
+  "capabilities":{"tools":{"listChanged":false}, …},
+  "instructions":"Tools for validating and running OPM Flow reservoir simulations. Typical workflow: validate_deck -> run_deck -> poll simulation_status -> simulation_result."}}
+// Claude Code → server (notification, no reply)
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+```
+
+Tool discovery. The SDK builds `description` and `inputSchema` from the Python function's docstring and its type hints (`Annotated[..., Field(description=...)]`):
+
+```jsonc
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":2,"result":{"tools":[
+  {"name":"validate_deck",
+   "description":"Validate an OPM Flow / ECLIPSE .DATA deck with the opmi tool from opm-common. …",
+   "inputSchema":{"type":"object","required":["deck_path"],
+                  "properties":{"deck_path":{"type":"string","description":"Path to the .DATA deck file."},
+                                "timeout_seconds":{"type":"number","default":600}}},
+   "outputSchema":{"type":"object","additionalProperties":true}},
+  … run_deck, simulation_status, simulation_result …]}}
+```
+
+A tool call. The result appears twice: as human-readable `content` (pretty-printed JSON text) and as machine-readable `structuredContent`:
+
+```jsonc
+{"jsonrpc":"2.0","id":3,"method":"tools/call",
+ "params":{"name":"validate_deck","arguments":{"deck_path":"/…/opm-data/spe1/SPE1CASE1_WRONG.DATA"}}}
+
+{"jsonrpc":"2.0","id":3,"result":{
+  "isError":false,
+  "content":[{"type":"text","text":"{\n  \"valid\": false,\n  \"failed_stage\": \"parse_deck\", …}"}],
+  "structuredContent":{"valid":false,"return_code":1,"failed_stage":"parse_deck",
+    "errors":["Problem with keyword EQLDIMSWRONG\nIn /…/SPE1CASE1_WRONG.DATA line 31\nUnknown keyword: EQLDIMSWRONG"], …}}}
+```
+
+### Practical consequences
+
+- **Descriptions act as instructions.** The model chooses tools from their docstrings, parameter descriptions and the server's `instructions` string, so those texts work like a prompt. They are why the model knows to poll `simulation_status` instead of waiting on `run_deck`.
+- **Two kinds of failure.** A bad *input*, such as a missing deck, becomes a normal result with `"isError": true` and a readable message, so the model can react to it. A *protocol* problem, such as an unknown method or malformed JSON, becomes a JSON-RPC `error` that the harness handles.
+- **Calls block until they return.** Every `tools/call` waits for its response, and MCP clients can time out long calls. That is why `run_deck` starts flow in the background and returns a `run_id` at once. Each poll is then a short call.
+- **The server is concurrent.** Tools run in worker threads (`anyio.to_thread`), so a slow `validate_deck` or `run_deck(wait=true)` doesn't hold up a `simulation_status` call made in parallel.
+- **Permissions:** Claude Code asks before it runs an MCP tool, unless you allowed it. Tool names follow the pattern `mcp__<server>__<tool>`, so a rule such as `mcp__opm-flow__simulation_status` can pre-approve the read-only tools while `run_deck` keeps asking.
+- **Where the setup lives:** `claude mcp add` saves the command (`uv run --directory … opm-flow-mcp`) in Claude Code's configuration. With `--scope project` it goes into a `.mcp.json` file you can commit, so teammates get the same server. `claude mcp list` or `/mcp` inside Claude Code shows whether the server is connected.
+- **Swapping clients:** nothing here is specific to Claude. Any MCP client (another IDE agent, the SDK's `Client` in [test_opm_flow_mcp.py](test_opm_flow_mcp.py), or a hand-written script that sends JSON lines) uses the same protocol.
+
+## Setup
+
+```sh
+cd opm-flow-mcp
+uv sync
+```
+
+## Register with Claude Code
+
+```sh
+claude mcp add opm-flow -- uv run --directory /Users/kjetilo/projects/opm-clean/opm/opm-flow-mcp opm-flow-mcp
+```
+
+## Configuration (environment variables)
+
+- `OPM_FLOW_BINARY`: the flow executable. Default: `../build/opm-simulators/bin/flow`, relative to `opm_flow_mcp.py`.
+- `OPM_OPMI_BINARY`: the opmi executable. Default: `../build/opm-common/bin/opmi`.
+- `OPM_MCP_WORKDIR`: where run directories go when you don't give `output_dir`. Default: `$TMPDIR/opm_flow_mcp`.
+- `OPM_MCP_LOG_FILE`: the log file. Default: `logs/opm_flow_mcp.log` in this directory. It rotates at 10 MB and keeps 5 old files.
+- `OPM_MCP_LOG_LEVEL`: `INFO` by default. Set it to `DEBUG` to also log full tool results and opmi's stderr.
+
+## Logging
+
+The server uses Python's standard `logging` module. It writes to the log file only, because stdout carries the MCP protocol. It logs:
+
+- **Each tool call:** a numbered line with the arguments, then one line with the outcome and duration. Outcomes are `valid=…`, `state=… progress_percent=…`, `run_id=…` and similar. Failures are logged at WARNING, and unexpected crashes with a traceback.
+- **opmi:** each run, with its exit code and duration.
+- **flow:** each start, with pid, deck, output directory and command line, and each exit, with exit code, wall time and the path to flow's stdout log. Non-zero exits are logged at WARNING.
+- **The MCP SDK:** its warnings and errors.
+- **The server:** when it starts and when it shuts down.
+
+```
+2026-11-11 13:14:07,183 INFO    [MainThread] opm_flow_mcp: call #2 validate_deck ok after 0.065 s: valid=False failed_stage=parse_deck return_code=1
+2026-11-11 13:14:14,215 INFO    [reap-9231eec0daf5] opm_flow_mcp: run 9231eec0daf5: flow exited rc=0 after 7.03 s (stdout log: …/SPE1CASE1.flow_stdout.log)
+```
+
+## Test
+
+```sh
+uv run pytest -s
+```
+
+The test starts the server as a stdio subprocess with the SDK's `Client` and calls all four tools on `SPE1CASE1.DATA` and `SPE1CASE1_WRONG.DATA`.
