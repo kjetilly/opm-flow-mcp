@@ -7,6 +7,14 @@ Tools:
   run_deck           - launch `flow` on a deck (in the background by default)
   simulation_status  - parse the .DBG file to report the current progress of a simulation
   simulation_result  - parse the .DBG file to extract the final results of a simulation
+  output_inventory   - list the grid, INIT/restart arrays, report steps and summary keys
+  extract_summary    - summary time series (FOPR, WBHP:PROD, ...) inline or as CSV/JSON/NPZ
+  extract_cell_data  - per-cell values (PRESSURE, SWAT, PORO, ...) for cells/box/slice
+  plot_cell_property - PNG map of a cell property on a 2D model or a 2D slice of a 3D model
+  plot_summary       - PNG line plot of summary vectors
+
+The output-file tools (opm_results.py) read EGRID/INIT/UNRST/SMSPEC with the opm-common
+Python bindings built in ../build/opm-common/python (-DOPM_ENABLE_PYTHON=ON).
 
 Every tool call is logged (arguments, outcome, duration) with the standard logging
 module to a rotating log file, together with flow/opmi process starts and exits.
@@ -21,10 +29,13 @@ Configuration (environment variables):
                     no output_dir is given (default: system temp dir)
   OPM_MCP_LOG_FILE  log file path (default: logs/opm_flow_mcp.log next to this file)
   OPM_MCP_LOG_LEVEL log level, e.g. DEBUG to also log full tool results (default: INFO)
+  OPM_PYTHON_PATH   directories holding the opm Python package (os.pathsep separated;
+                    default: ../build/opm-common/python relative to this file)
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import logging.handlers
@@ -42,9 +53,12 @@ from typing import Annotated, Any
 import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import CallToolResult, ImageContent, TextContent
 from pydantic import Field
 
-SERVER_VERSION = "0.2.0"
+import opm_results
+
+SERVER_VERSION = "0.3.0"
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_FLOW = HERE.parent / "build" / "opm-simulators" / "bin" / "flow"
@@ -84,6 +98,8 @@ def setup_logging() -> Path:
 
 def _summarize(value: Any, limit: int = 2000) -> str:
     """Compact JSON for log lines, truncated so huge payloads don't flood the log."""
+    if isinstance(value, dict):
+        value = {k: v for k, v in value.items() if not k.startswith("_")}  # e.g. raw PNG bytes
     try:
         text = json.dumps(value, default=str, separators=(",", ":"))
     except (TypeError, ValueError):
@@ -664,7 +680,11 @@ mcp = MCPServer(
     version=SERVER_VERSION,
     instructions=(
         "Tools for validating and running OPM Flow reservoir simulations. Typical workflow: "
-        "validate_deck -> run_deck -> poll simulation_status -> simulation_result."
+        "validate_deck -> run_deck -> poll simulation_status -> simulation_result. "
+        "To work with the output files of a finished (or running) simulation: output_inventory "
+        "lists what is available, extract_summary / extract_cell_data return the numbers "
+        "(or write CSV/JSON/NPZ files), plot_cell_property and plot_summary make PNG plots. "
+        "Point them at a run with run_id, case_path, or deck_path (+ output_dir)."
     ),
 )
 
@@ -688,7 +708,8 @@ def _drop_none(**kwargs: Any) -> dict[str, Any]:
 
 def _outcome(result: dict[str, Any]) -> str:
     """Short, tool-specific summary of a result for the log line."""
-    keys = ("valid", "failed_stage", "run_id", "state", "progress_percent", "complete", "return_code")
+    keys = ("valid", "failed_stage", "run_id", "state", "progress_percent", "complete", "return_code",
+            "num_points", "num_cells", "image_file", "output_file")
     parts = [f"{k}={result[k]}" for k in keys if k in result and result[k] is not None]
     if isinstance(result.get("status"), dict):
         parts.append(f"status.state={result['status'].get('state')}")
@@ -791,6 +812,211 @@ async def simulation_result(
     """
     args = _drop_none(run_id=run_id, dbg_path=dbg_path, deck_path=deck_path, output_dir=output_dir)
     return await _invoke("simulation_result", tool_simulation_result, args)
+
+
+# ---------------------------------------------------------------------------
+# Output files: inventory, data extraction and plots (see opm_results.py)
+# ---------------------------------------------------------------------------
+
+CasePath = Annotated[
+    str | None,
+    Field(description="Output case: any output file (e.g. /out/CASE.EGRID or CASE.UNRST), the case base "
+                      "path without suffix, or an output directory holding one EGRID "
+                      "(alternative to run_id).")]
+ReportStep = Annotated[
+    int | None,
+    Field(description="Restart report step (see output_inventory); default: the last one. "
+                      "Negative values count from the end (-1 = last).")]
+SliceAxis = Annotated[
+    str | None,
+    Field(description="'k' = x-y map of layer K, 'j' = x-z section of row J, 'i' = y-z section of column I.")]
+SliceIndex = Annotated[int | None, Field(description="1-based index of the slice along slice_axis.")]
+OutputFile = Annotated[str | None, Field(description="Write the data to this file (.csv, .json or .npz).")]
+MaxInline = Annotated[
+    int, Field(description="Largest number of values returned in the response; bigger results need output_file.")]
+
+
+def _with_runs(impl: Any) -> Any:
+    return lambda args: impl(args, RUNS)
+
+
+def _image_result(result: dict[str, Any], png: bytes, include_image: bool) -> CallToolResult:
+    content: list[Any] = [TextContent(text=json.dumps(result, indent=2, default=str))]
+    if include_image:
+        content.append(ImageContent(data=base64.b64encode(png).decode("ascii"), mime_type="image/png"))
+    return CallToolResult(content=content, structured_content=result)
+
+
+def _plot_impl(impl: Any) -> Any:
+    """Plot implementations return (metadata, png); keep the bytes out of the logged result."""
+    def run(args: dict[str, Any]) -> dict[str, Any]:
+        meta, png = impl(args, RUNS)
+        meta["image_bytes"] = len(png)
+        meta["_png"] = png
+        return meta
+    return run
+
+
+@mcp.tool()
+async def output_inventory(
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    summary_pattern: Annotated[
+        str | None, Field(description="Only list summary keys matching this pattern, e.g. 'F*', 'W*:PROD'.")
+    ] = None,
+    max_keys: Annotated[int, Field(description="Maximum number of summary keys to list.")] = 300,
+) -> dict[str, Any]:
+    """List what a simulation's output files contain, before extracting or plotting.
+
+    Returns the output files found, the unit system, grid dimensions (and whether the model
+    is 2D, with the slice to plot), static INIT arrays (PORO, PERMX, DEPTH, ...), restart
+    report steps with dates and days, the cell arrays in the last restart step (PRESSURE,
+    SWAT, SGAS, RS, ...), the wells and their connections, and the summary keys.
+    """
+    args = _drop_none(run_id=run_id, case_path=case_path, deck_path=deck_path, output_dir=output_dir,
+                      summary_pattern=summary_pattern, max_keys=max_keys)
+    return await _invoke("output_inventory", _with_runs(opm_results.tool_output_inventory), args)
+
+
+@mcp.tool()
+async def extract_summary(
+    keys: Annotated[
+        list[str],
+        Field(description="Summary keys; wildcards allowed, e.g. [\"FOPR\", \"FOPT\", \"WBHP:*\", \"WOPR:PROD\"]."),
+    ],
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    report_steps_only: Annotated[
+        bool, Field(description="Only values at report steps instead of every time step.")] = False,
+    output_file: OutputFile = None,
+    max_inline_values: MaxInline = opm_results.DEFAULT_MAX_INLINE_VALUES,
+) -> dict[str, Any]:
+    """Extract summary time series (field/group/well/region vectors) from SMSPEC/UNSMRY.
+
+    Returns time in days, ISO dates, units, values and per-key statistics (min/max/mean/
+    first/last). With output_file, also writes a table with TIME, DATE and one column per
+    key (.csv, .json or .npz) for use in other tools.
+    """
+    args = _drop_none(keys=keys, run_id=run_id, case_path=case_path, deck_path=deck_path,
+                      output_dir=output_dir, report_steps_only=report_steps_only,
+                      output_file=output_file, max_inline_values=max_inline_values)
+    return await _invoke("extract_summary", _with_runs(opm_results.tool_extract_summary), args)
+
+
+@mcp.tool()
+async def extract_cell_data(
+    arrays: Annotated[
+        list[str],
+        Field(description="Cell arrays, e.g. [\"PRESSURE\", \"SWAT\", \"SOIL\", \"PORO\", \"PERMX\"]. "
+                          "Restart (UNRST) arrays are used when present, otherwise INIT arrays; SOIL is "
+                          "derived from SWAT/SGAS if not stored."),
+    ],
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    report_step: ReportStep = None,
+    report_steps: Annotated[
+        list[int] | str | None,
+        Field(description="Several report steps (list) or \"all\"; columns become NAME@STEP."),
+    ] = None,
+    cells: Annotated[
+        list[list[int]] | None, Field(description="Cells as [[i, j, k], ...], 1-based.")] = None,
+    box: Annotated[
+        list[int] | None, Field(description="Box [i1, i2, j1, j2, k1, k2], 1-based and inclusive.")] = None,
+    slice_axis: SliceAxis = None,
+    slice_index: SliceIndex = None,
+    include_inactive: Annotated[
+        bool, Field(description="Include inactive cells (as empty values) in box/slice selections.")] = False,
+    include_coordinates: Annotated[
+        bool, Field(description="Add cell centre X, Y and DEPTH columns.")] = True,
+    output_file: OutputFile = None,
+    max_inline_values: MaxInline = opm_results.DEFAULT_MAX_INLINE_VALUES,
+) -> dict[str, Any]:
+    """Extract per-cell simulation results (restart or INIT arrays) as a table.
+
+    Select cells with cells, box, or slice_axis/slice_index; by default all active cells are
+    returned. Each row has I, J, K, ACTIVE_INDEX, the cell centre coordinates and one column
+    per array. Also returns units, the report step/date/day of each array and statistics.
+    With output_file, the table is written as .csv, .json or .npz.
+    """
+    args = _drop_none(arrays=arrays, run_id=run_id, case_path=case_path, deck_path=deck_path,
+                      output_dir=output_dir, report_step=report_step, report_steps=report_steps,
+                      cells=cells, box=box, slice_axis=slice_axis, slice_index=slice_index,
+                      include_inactive=include_inactive, include_coordinates=include_coordinates,
+                      output_file=output_file, max_inline_values=max_inline_values)
+    return await _invoke("extract_cell_data", _with_runs(opm_results.tool_extract_cell_data), args)
+
+
+@mcp.tool()
+async def plot_cell_property(
+    array: Annotated[str, Field(description="Cell array to plot, e.g. PRESSURE, SWAT, SGAS, SOIL, PORO, PERMX.")],
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    report_step: ReportStep = None,
+    slice_axis: SliceAxis = None,
+    slice_index: SliceIndex = None,
+    output_file: Annotated[
+        str | None,
+        Field(description="PNG path; default <output dir>/<CASE>_<ARRAY>_<STEP>_<AXIS><INDEX>.png."),
+    ] = None,
+    colormap: Annotated[str | None, Field(description="Matplotlib colormap name (default viridis).")] = None,
+    vmin: Annotated[float | None, Field(description="Lower colour limit (default: data minimum).")] = None,
+    vmax: Annotated[float | None, Field(description="Upper colour limit (default: data maximum).")] = None,
+    log_scale: Annotated[bool, Field(description="Logarithmic colour scale (e.g. for permeability).")] = False,
+    equal_aspect: Annotated[bool, Field(description="Use true 1:1 geometry instead of a stretched axis.")] = False,
+    show_grid: Annotated[bool, Field(description="Draw cell outlines.")] = True,
+    show_wells: Annotated[bool, Field(description="Mark well connections that lie in the slice.")] = True,
+    title: Annotated[str | None, Field(description="Plot title (default: case, array, slice and date).")] = None,
+    include_image: Annotated[
+        bool, Field(description="Return the PNG in the response as well as writing it to disk.")] = True,
+) -> CallToolResult:
+    """Plot a cell property on a 2D simulation, or on a 2D slice of a 3D simulation, as a PNG.
+
+    For 2D models (NX, NY or NZ equal to 1) the flat direction is detected automatically.
+    For 3D models choose slice_axis 'k' (map of a layer), 'j' (x-z cross-section) or 'i'
+    (y-z cross-section) and a 1-based slice_index; without them layer K=1 is plotted.
+    Cells are drawn with their real corner-point geometry, inactive cells are left blank
+    and depth increases downwards in cross-sections. Returns the image and its file path.
+    """
+    args = _drop_none(array=array, run_id=run_id, case_path=case_path, deck_path=deck_path,
+                      output_dir=output_dir, report_step=report_step, slice_axis=slice_axis,
+                      slice_index=slice_index, output_file=output_file, colormap=colormap, vmin=vmin,
+                      vmax=vmax, log_scale=log_scale, equal_aspect=equal_aspect, show_grid=show_grid,
+                      show_wells=show_wells, title=title)
+    result = await _invoke("plot_cell_property", _plot_impl(opm_results.tool_plot_cell_property), args)
+    png = result.pop("_png")
+    return _image_result(result, png, include_image)
+
+
+@mcp.tool()
+async def plot_summary(
+    keys: Annotated[
+        list[str], Field(description="Summary keys to plot; wildcards allowed, e.g. [\"FOPR\", \"WBHP:*\"].")],
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    report_steps_only: Annotated[bool, Field(description="Only plot values at report steps.")] = False,
+    x_axis_dates: Annotated[bool, Field(description="Use calendar dates on the x axis instead of days.")] = False,
+    output_file: Annotated[str | None, Field(description="PNG path; default <output dir>/<CASE>_summary_<KEYS>.png.")] = None,
+    title: Annotated[str | None, Field(description="Plot title.")] = None,
+    include_image: Annotated[
+        bool, Field(description="Return the PNG in the response as well as writing it to disk.")] = True,
+) -> CallToolResult:
+    """Plot summary time series as a PNG, one panel per unit (rates, pressures, ratios, ...)."""
+    args = _drop_none(keys=keys, run_id=run_id, case_path=case_path, deck_path=deck_path,
+                      output_dir=output_dir, report_steps_only=report_steps_only,
+                      x_axis_dates=x_axis_dates, output_file=output_file, title=title)
+    result = await _invoke("plot_summary", _plot_impl(opm_results.tool_plot_summary), args)
+    png = result.pop("_png")
+    return _image_result(result, png, include_image)
 
 
 def main() -> None:

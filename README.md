@@ -8,8 +8,15 @@ A stdio MCP server for OPM Flow. It is a uv project built on the official `mcp` 
 | `run_deck` | Runs `build/opm-simulators/bin/flow` in the background and returns a `run_id` straight away. Pass `wait=true` to block until it finishes. Optional: `output_dir`, `extra_args`. |
 | `simulation_status` | Reads the `.DBG` file and returns the state (`starting`/`initializing`/`running`/`completed`/`failed`), the current day and date, the report step and the progress in %. |
 | `simulation_result` | Reads the `.DBG` file and returns the last well report (production, injection and cumulative tables per field/group/well), the end-of-run statistics (timesteps, iterations, timings) and the error summary. |
+| `output_inventory` | Lists what the output files hold: unit system, grid dimensions (and whether the model is 2D), INIT arrays, restart report steps with dates, the cell arrays in the last restart step, wells with their connections, and summary keys (filter with `summary_pattern`, e.g. `W*:PROD`). |
+| `extract_summary` | Returns summary time series (`FOPR`, `WBHP:*`, …, wildcards allowed) with days, dates, units and min/max/mean/first/last. `report_steps_only` keeps only report steps. `output_file` writes a `.csv`, `.json` or `.npz` table. |
+| `extract_cell_data` | Returns per-cell values of restart arrays (`PRESSURE`, `SWAT`, `SGAS`, `RS`, …) or INIT arrays (`PORO`, `PERMX`, `DEPTH`, …) as rows of `I, J, K, ACTIVE_INDEX, X, Y, DEPTH, <arrays>`. Select `cells`, a `box` or a `slice_axis`/`slice_index`; take one `report_step`, a list, or `"all"`. `SOIL` is derived from `SWAT`/`SGAS` when it isn't stored. `output_file` writes `.csv`, `.json` or `.npz`. |
+| `plot_cell_property` | Draws a cell array as a PNG: the whole model if it is 2D (detected from the dimension that is 1), or a slice of a 3D model (`k` = map of a layer, `j` = x–z section, `i` = y–z section). Uses the real corner-point geometry, blanks inactive cells, marks well connections, and supports `log_scale`, `vmin`/`vmax`, `colormap` and `equal_aspect`. Returns the image and the file path. |
+| `plot_summary` | Plots summary vectors as a PNG, one panel per unit, against days or dates. |
 
-You can point `simulation_status` and `simulation_result` at a run in three ways: `run_id`, `dbg_path`, or `deck_path` with an optional `output_dir`. The last two also work for runs this server did not start.
+You can point `simulation_status` and `simulation_result` at a run in three ways: `run_id`, `dbg_path`, or `deck_path` with an optional `output_dir`. The last two also work for runs this server did not start. The output-file tools take `run_id`, `deck_path` (+ `output_dir`), or `case_path`: any output file (`/out/CASE.UNRST`), the case base path, or a directory with one `.EGRID`.
+
+Extracted tables stay in the response up to `max_inline_values` numbers (20 000 by default). Larger results need `output_file`, so a full-field extraction doesn't flood the model's context.
 
 ## How it is meant to be used
 
@@ -25,6 +32,8 @@ To answer that, the assistant does the following:
 4. Calls `simulation_status` every so often while the run goes on (`running`, 43 %, …).
 5. Once the status is `completed`, calls `simulation_result` and reads `OIL PROD` for `FIELD` from the cumulative table (45 898 MSTB).
 
+The output tools carry on from there. Ask *"Plot the gas saturation in the cross-section through the injector at the end, and give me FOPR and the well BHPs as a CSV"*, and the assistant calls `output_inventory` (INJ is connected in cell 1,1,1), then `plot_cell_property(array="SGAS", slice_axis="j", slice_index=1)`, and then `extract_summary(keys=["FOPR", "WBHP:*"], output_file="spe1.csv")`.
+
 Each tool does one step that is cheap to check. The model decides what to do with each result: fix the deck and validate again, keep waiting, give up on a failed run, or compare results. The server only runs the binaries and turns their text output into structured JSON, so it does no reasoning itself.
 
 ### Architecture
@@ -37,13 +46,15 @@ flowchart LR
 
     subgraph Server["opm-flow-mcp (Python, MCPServer)"]
         direction TB
-        Tools["Tools<br/>validate_deck · run_deck<br/>simulation_status · simulation_result"]
+        Tools["Tools<br/>validate_deck · run_deck<br/>simulation_status · simulation_result<br/>output_inventory · extract_* · plot_*"]
         Invoke["_invoke()<br/>logging + worker thread"]
         Runs[("RUNS registry<br/>run_id → process")]
         Parser["DBG / PRT / opmi<br/>output parsers"]
+        Results["opm_results.py<br/>opm.io.ecl + numpy + matplotlib"]
         Tools --> Invoke
         Invoke --> Runs
         Invoke --> Parser
+        Invoke --> Results
     end
 
     subgraph OPM["OPM binaries (build/)"]
@@ -65,6 +76,7 @@ flowchart LR
     Invoke -- "subprocess.Popen (background)" --> FLOW
     FLOW --> DBG & PRT & OUT & ECL
     Parser -- reads --> DBG & PRT
+    Results -- reads --> ECL
     Invoke -. writes .-> LOG
 ```
 
@@ -174,7 +186,9 @@ flowchart TD
 
 ### Limitations
 
-- **Results:** `simulation_result` returns the *last* well report and the end-of-run statistics. For full time series, read the SMSPEC/UNSMRY files in the output directory, for example with `opm.io` or `resdata`.
+- **Results:** `simulation_result` returns the *last* well report from the DBG file. For time series and cell data, use `extract_summary` and `extract_cell_data`, which read the binary output.
+- **Output formats:** the output tools read unified, unformatted files only (`EGRID`, `INIT`, `UNRST`, `SMSPEC`/`UNSMRY` or `ESMRY`). They don't read formatted (`F*`) files, separate restart files (`.X0001`) or LGRs. `MAPAXES` is ignored, so coordinates are in the grid's local system.
+- **Plot slices:** `j`/`i` sections use x/y as the horizontal axis, which suits grids aligned with the axes. A heavily rotated grid would need a distance-along-section axis.
 - **Restarts:** the `run_id` registry is kept in memory and is lost when the server restarts. flow is started in its own session, so a run keeps going after the server exits; check it later with `dbg_path`.
 - **Cancelling:** there is no tool to cancel a run yet. Use `kill <pid>` with the `pid` that `run_deck` returned.
 - **Scope:** everything runs on the local machine. `extra_args` takes flow options (`--…`) only. There is no MPI launch (`mpirun`) yet.
@@ -306,6 +320,16 @@ cd opm-flow-mcp
 uv sync
 ```
 
+The output tools need the opm-common Python bindings (`opm.io.ecl`) in `build/opm-common/python`, compiled for the **same Python as this venv** (3.13):
+
+```sh
+cd build
+cmake . -DOPM_ENABLE_PYTHON=ON -DPython3_EXECUTABLE=/opt/homebrew/opt/python@3.13/bin/python3.13
+ninja opmcommon_python          # -> build/opm-common/python/opm/opmcommon_python.cpython-313-darwin.so
+```
+
+This also enables the opm-simulators bindings (`ninja BlackOil GasWater OnePhase` → `build/opm-simulators/python/opm/simulators`). The server finds the opm package by itself. You don't need to set `PYTHONPATH`.
+
 ## Register with Claude Code
 
 ```sh
@@ -319,6 +343,7 @@ claude mcp add opm-flow -- uv run --directory /Users/kjetilo/projects/opm-clean/
 - `OPM_MCP_WORKDIR`: where run directories go when you don't give `output_dir`. Default: `$TMPDIR/opm_flow_mcp`.
 - `OPM_MCP_LOG_FILE`: the log file. Default: `logs/opm_flow_mcp.log` in this directory. It rotates at 10 MB and keeps 5 old files.
 - `OPM_MCP_LOG_LEVEL`: `INFO` by default. Set it to `DEBUG` to also log full tool results and opmi's stderr.
+- `OPM_PYTHON_PATH`: where to find the `opm` Python package, as a list separated by `os.pathsep`. Default: `../build/opm-common/python`.
 
 ## Logging
 
@@ -341,4 +366,4 @@ The server uses Python's standard `logging` module. It writes to the log file on
 uv run pytest -s
 ```
 
-The test starts the server as a stdio subprocess with the SDK's `Client` and calls all four tools on `SPE1CASE1.DATA` and `SPE1CASE1_WRONG.DATA`.
+The test starts the server as a stdio subprocess with the SDK's `Client` and calls all nine tools. It runs `SPE1CASE1.DATA` and a broken copy of it (with `EQLDIMSWRONG`, written to a temp directory), then extracts and plots its output. It also plots `PERMX` on a dry run of the 2D corner-point cross-section `spe10model1/SPE10_MODEL1_CP.DATA` (100×1×20).

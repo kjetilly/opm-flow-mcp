@@ -1,10 +1,12 @@
 [project]
 name = "opm-flow-mcp"
-description = "Stdio MCP server for OPM Flow: validate, run and monitor reservoir simulations"
+description = "Stdio MCP server for OPM Flow: validate, run and monitor reservoir simulations, extract and plot results"
 version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
+    "matplotlib>=3.11.2",
     "mcp>=1.10",
+    "numpy>=2.5.4",
 ]
 
 [dependency-groups]
@@ -20,4 +22,4 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-only-include = ["opm_flow_mcp.py"]
+only-include = ["opm_flow_mcp.py", "opm_results.py"]

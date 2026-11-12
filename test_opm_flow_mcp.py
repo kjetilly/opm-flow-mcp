@@ -1,5 +1,7 @@
 """End-to-end test: launches the MCP server as a stdio subprocess with the official MCP
-client and exercises all four tools on opm-data/spe1/SPE1CASE1.DATA and SPE1CASE1_WRONG.DATA.
+client and exercises all tools on opm-data/spe1/SPE1CASE1.DATA, on a broken copy of it
+(EQLDIMS -> EQLDIMSWRONG, written to a temporary directory),
+and the 2D plotting on a dry run of opm-data/spe10model1/SPE10_MODEL1_CP.DATA (100x1x20).
 
     uv run pytest -s
 """
@@ -14,7 +16,19 @@ from mcp import Client, StdioServerParameters
 HERE = Path(__file__).resolve().parent
 SPE1 = HERE.parent / "opm-data" / "spe1"
 GOOD = SPE1 / "SPE1CASE1.DATA"
-WRONG = SPE1 / "SPE1CASE1_WRONG.DATA"
+
+def write_wrong_deck(directory: Path) -> Path:
+    """SPE1CASE1 with the unknown keyword EQLDIMSWRONG on line 31 (the deck has no includes)."""
+    text = GOOD.read_text()
+    assert "\nEQLDIMS\n" in text
+    directory.mkdir(parents=True, exist_ok=True)
+    wrong = directory / "SPE1CASE1_WRONG.DATA"
+    wrong.write_text(text.replace("\nEQLDIMS\n", "\nEQLDIMSWRONG\n", 1))
+    return wrong
+
+SPE10_CP = HERE.parent / "opm-data" / "spe10model1" / "SPE10_MODEL1_CP.DATA"
+TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "output_inventory",
+         "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary"}
 
 
 def server_params(log_file: Path) -> StdioServerParameters:
@@ -34,9 +48,10 @@ async def call(client: Client, name: str, **arguments):
 
 
 async def scenario(log_file: Path) -> None:
+    WRONG = write_wrong_deck(log_file.parent)
     async with Client(server_params(log_file)) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-        assert names == {"validate_deck", "run_deck", "simulation_status", "simulation_result"}, names
+        assert names == TOOLS, names
         print("tools:", sorted(names))
 
         v = await call(client, "validate_deck", deck_path=str(GOOD))
@@ -83,15 +98,80 @@ async def scenario(log_file: Path) -> None:
             s2 = await call(client, "simulation_status", deck_path=str(GOOD), output_dir=str(tmp / "run"))
             assert s2["state"] == "completed", s2
 
+            await output_tools(client, run_id, tmp)
+
             r = await call(client, "run_deck", deck_path=str(WRONG), output_dir=str(tmp / "run_wrong"), wait=True)
             print("wrong run     :", r["status"]["state"], r["status"].get("errors", [])[:1])
             assert r["status"]["state"] == "failed"
 
 
+async def plot(client: Client, name: str, **arguments):
+    result = await client.call_tool(name, arguments)
+    assert not result.is_error, result.content[0].text
+    images = [c for c in result.content if c.type == "image"]
+    assert len(images) == 1 and images[0].mime_type == "image/png"
+    meta = result.structured_content
+    assert Path(meta["image_file"]).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    return meta
+
+
+async def output_tools(client: Client, run_id: str, tmp: Path) -> None:
+    """Inventory, summary/cell extraction and plots on the finished SPE1 run (10x10x3)."""
+    inv = await call(client, "output_inventory", run_id=run_id, summary_pattern="W*")
+    print("inventory     :", inv["grid"]["dims"], inv["unit_system"], len(inv["restart"]["report_steps"]),
+          "restart steps;", inv["summary"]["num_keys"], "W* keys")
+    assert inv["grid"]["dims"] == [10, 10, 3] and inv["grid"]["model_type"] == "3D"
+    assert "PRESSURE" in inv["restart"]["arrays_last_step"] and "PORO" in inv["init_arrays"]
+    assert {w["name"] for w in inv["restart"]["wells_last_step"]} == {"PROD", "INJ"}
+    assert all(k.startswith("W") for k in inv["summary"]["keys"])
+
+    csv_file = tmp / "spe1_summary.csv"
+    smry = await call(client, "extract_summary", run_id=run_id, keys=["FOPR", "WBHP:*"],
+                      report_steps_only=True, output_file=str(csv_file))
+    print("summary       :", smry["keys"], smry["num_points"], "points; FOPR last", smry["stats"]["FOPR"]["last"])
+    assert smry["keys"] == ["FOPR", "WBHP:INJ", "WBHP:PROD"]
+    assert len(smry["values"]["FOPR"]) == smry["num_points"] == len(smry["time_days"])
+    assert csv_file.read_text().splitlines()[0] == "TIME,DATE,FOPR,WBHP:INJ,WBHP:PROD"
+
+    bad = await client.call_tool("extract_summary", {"run_id": run_id, "keys": ["NOSUCHKEY"]})
+    assert bad.is_error and "not found" in bad.content[0].text
+
+    cells = await call(client, "extract_cell_data", case_path=str(tmp / "run" / "SPE1CASE1.UNRST"),
+                       arrays=["PRESSURE", "SOIL", "PORO"], cells=[[1, 1, 1], [10, 10, 3]])
+    rows = [dict(zip(cells["columns"], r)) for r in cells["rows"]]
+    print("cells         :", rows[0]["PRESSURE"], cells["arrays"]["PRESSURE"]["unit"], rows[1]["SOIL"])
+    assert cells["arrays"]["PORO"]["source"] == "INIT" and cells["arrays"]["PRESSURE"]["source"] == "UNRST"
+    assert cells["arrays"]["SOIL"]["source"].startswith("UNRST (derived")
+    assert (rows[0]["I"], rows[0]["J"], rows[0]["K"]) == (1, 1, 1)
+    assert 0.0 <= rows[1]["SOIL"] <= 1.0
+
+    layer = await call(client, "extract_cell_data", run_id=run_id, arrays=["SGAS"], report_steps="all",
+                       slice_axis="k", slice_index=1, output_file=str(tmp / "sgas_k1.npz"), max_inline_values=10)
+    assert layer["num_cells"] == 100 and "rows" not in layer and Path(layer["output_file"]).is_file()
+
+    m = await plot(client, "plot_cell_property", run_id=run_id, array="PRESSURE", slice_axis="k", slice_index=3)
+    assert m["cells_plotted"] == 100 and m["wells_shown"] == ["PROD"], m
+    m = await plot(client, "plot_cell_property", run_id=run_id, array="SGAS", slice_axis="j", slice_index=1,
+                   output_file=str(tmp / "sgas_j1.png"))
+    assert m["cells_plotted"] == 30 and m["slice"]["plane"] == "x-depth"
+    m = await plot(client, "plot_summary", run_id=run_id, keys=["FOPR", "WBHP:*"])
+    print("plots         :", m["image_file"])
+
+    # A genuinely 2D (100x1x20 corner-point cross-section) model: a dry run writes EGRID + INIT.
+    r = await call(client, "run_deck", deck_path=str(SPE10_CP), output_dir=str(tmp / "spe10"), wait=True,
+                   extra_args=["--enable-dry-run=true"])
+    assert r["return_code"] == 0, r
+    m = await plot(client, "plot_cell_property", deck_path=str(SPE10_CP), output_dir=str(tmp / "spe10"),
+                   array="PERMX", log_scale=True)
+    print("2D plot       :", m["note"], m["cells_plotted"], "cells")
+    assert m["slice"] == {"axis": "j", "index": 1, "plane": "x-depth"} and m["cells_plotted"] == 2000
+    assert m["source"] == "INIT"
+
+
 def check_log(log_file: Path) -> None:
     text = log_file.read_text()
     print("---- log ----\n" + text + "-------------")
-    for tool in ("validate_deck", "run_deck", "simulation_status", "simulation_result"):
+    for tool in sorted(TOOLS):
         assert f" {tool} args=" in text, f"no call logged for {tool}"
         assert f" {tool} ok after " in text, f"no successful outcome logged for {tool}"
     assert "validate_deck failed after" in text and "NO_SUCH.DATA" in text
