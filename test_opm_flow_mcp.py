@@ -29,12 +29,15 @@ def write_wrong_deck(directory: Path) -> Path:
 SPE10_CP = HERE.parent / "opm-data" / "spe10model1" / "SPE10_MODEL1_CP.DATA"
 TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "output_inventory",
          "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary"}
+# Covered by test_cluster.py.
+JOB_TOOLS = {"list_queues", "submit_job", "submit_ensemble", "job_status", "list_job_output_files", "flow_options"}
 
 
 def server_params(log_file: Path) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,
-        args=[str(HERE / "opm_flow_mcp.py")],
+        args=["-m", "opm_flow_mcp"],
+        cwd=str(HERE),
         env={"OPM_MCP_LOG_FILE": str(log_file)},
     )
 
@@ -51,7 +54,7 @@ async def scenario(log_file: Path) -> None:
     WRONG = write_wrong_deck(log_file.parent)
     async with Client(server_params(log_file)) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-        assert names == TOOLS, names
+        assert names == TOOLS | JOB_TOOLS, names
         print("tools:", sorted(names))
 
         v = await call(client, "validate_deck", deck_path=str(GOOD))

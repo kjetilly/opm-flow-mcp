@@ -1,0 +1,3 @@
+#!/bin/sh
+# Dummy LSF command for tests, see fake_lsf.py
+exec python3 "$(dirname "$0")/fake_lsf.py" bqueues "$@"

@@ -31,7 +31,7 @@ import numpy as np
 from mcp.server.mcpserver.exceptions import ToolError
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_OPM_PYTHON = HERE.parent / "build" / "opm-common" / "python"
+DEFAULT_OPM_PYTHON = HERE.parent.parent / "build" / "opm-common" / "python"
 
 # Above this many numbers, results must go to output_file instead of the tool response.
 DEFAULT_MAX_INLINE_VALUES = 20000

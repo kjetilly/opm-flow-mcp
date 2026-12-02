@@ -13,6 +13,12 @@ A stdio MCP server for OPM Flow. It is a uv project built on the official `mcp` 
 | `extract_cell_data` | Returns per-cell values of restart arrays (`PRESSURE`, `SWAT`, `SGAS`, `RS`, …) or INIT arrays (`PORO`, `PERMX`, `DEPTH`, …) as rows of `I, J, K, ACTIVE_INDEX, X, Y, DEPTH, <arrays>`. Select `cells`, a `box` or a `slice_axis`/`slice_index`; take one `report_step`, a list, or `"all"`. `SOIL` is derived from `SWAT`/`SGAS` when it isn't stored. `output_file` writes `.csv`, `.json` or `.npz`. |
 | `plot_cell_property` | Draws a cell array as a PNG: the whole model if it is 2D (detected from the dimension that is 1), or a slice of a 3D model (`k` = map of a layer, `j` = x–z section, `i` = y–z section). Uses the real corner-point geometry, blanks inactive cells, marks well connections, and supports `log_scale`, `vmin`/`vmax`, `colormap` and `equal_aspect`. Returns the image and the file path. |
 | `plot_summary` | Plots summary vectors as a PNG, one panel per unit, against days or dates. |
+| `flow_options` | Runs `flow --help-all` and returns every option with its type, default and description. `where="local"` asks the flow on this machine, `where="cluster"` the one jobs run with. `pattern` filters. |
+| `list_queues` | Lists the configured queues with cores per node, memory and wall time limits, plus what the scheduler reports about each. |
+| `submit_job` | Submits one deck to SLURM or LSF (or starts it as a local process) with `cores` MPI processes on one node. Returns the `job_id` and the full job configuration. |
+| `submit_ensemble` | Submits a list of decks, one job each, and returns an `ensemble_id` and the `job_ids`. Members that cannot be submitted are listed under `failures`; the rest still go in. |
+| `job_status` | State of a job or ensemble (`pending`/`running`/`completed`/`failed`/`cancelled`/`unknown`), exit code, scheduler reason, and the job log when it did not end well. `timeout_seconds` waits for the job to finish. An unknown id returns `found=false` and the jobs that are still active. |
+| `list_job_output_files` | Lists the files in a job's output directory with sizes and times, as cluster paths and, where the path map covers them, as local paths. |
 
 You can point `simulation_status` and `simulation_result` at a run in three ways: `run_id`, `dbg_path`, or `deck_path` with an optional `output_dir`. The last two also work for runs this server did not start. The output-file tools take `run_id`, `deck_path` (+ `output_dir`), or `case_path`: any output file (`/out/CASE.UNRST`), the case base path, or a directory with one `.EGRID`.
 
@@ -50,7 +56,7 @@ flowchart LR
         Invoke["_invoke()<br/>logging + worker thread"]
         Runs[("RUNS registry<br/>run_id → process")]
         Parser["DBG / PRT / opmi<br/>output parsers"]
-        Results["opm_results.py<br/>opm.io.ecl + numpy + matplotlib"]
+        Results["results.py<br/>opm.io.ecl + numpy + matplotlib"]
         Tools --> Invoke
         Invoke --> Runs
         Invoke --> Parser
@@ -191,7 +197,151 @@ flowchart TD
 - **Plot slices:** `j`/`i` sections use x/y as the horizontal axis, which suits grids aligned with the axes. A heavily rotated grid would need a distance-along-section axis.
 - **Restarts:** the `run_id` registry is kept in memory and is lost when the server restarts. flow is started in its own session, so a run keeps going after the server exits; check it later with `dbg_path`.
 - **Cancelling:** there is no tool to cancel a run yet. Use `kill <pid>` with the `pid` that `run_deck` returned.
-- **Scope:** everything runs on the local machine. `extra_args` takes flow options (`--…`) only. There is no MPI launch (`mpirun`) yet.
+- **Scope:** `run_deck`, `validate_deck` and the output tools work on the local machine. The job tools below can use a cluster. `extra_args` takes flow options (`--…`) only.
+
+## Running on a cluster (SLURM, LSF) or locally
+
+The job tools (`list_queues`, `submit_job`, `submit_ensemble`, `job_status`, `list_job_output_files`) run flow through a queueing system. Without a configuration file they start the same job script with bash as a background process on this machine (this needs bash), so the same calls work everywhere.
+
+### Layering
+
+```mermaid
+flowchart LR
+    T["job tools<br/>tools/job_tools.py"] --> C["Cluster<br/>config · path map · registry · monitor"]
+    C --> S{"Submitter"}
+    S --> SL["SlurmSubmitter<br/>sbatch · squeue · sacct"]
+    S --> LS["LsfSubmitter<br/>bsub · bjobs · bqueues"]
+    S --> LO["LocalSubmitter<br/>bash, detached"]
+    SL & LS & LO --> R{"Runner"}
+    R --> LR["LocalRunner<br/>subprocess"]
+    R --> SR["SshRunner<br/>ssh &lt;hostname&gt; command"] --> LR
+```
+
+- A **runner** ([opm_flow_mcp/runners/](opm_flow_mcp/runners/)) is a callable with the signature of `subprocess.run`: `runner(cmd, input=…, timeout=…, check=…)`. `LocalRunner` calls `subprocess.run`. `SshRunner` wraps another runner and turns each command into `ssh <hostname> <command>`. `get_runner(hostname)` returns the right one. Nothing else in the server calls `subprocess` for these commands, so a test can pass any callable in its place.
+- A **submitter** ([opm_flow_mcp/clusters/](opm_flow_mcp/clusters/)) knows one queueing system and is given a runner: `SlurmSubmitter(runner)`. Calling it submits a job (`job_id = submitter(spec)`); `status()` and `queue_info()` ask the scheduler. `get_submitter(scheduler, runner)` picks the class by name.
+- `RemoteFiles(runner)` does file access where the jobs run (checking the deck, creating the output directory, listing files, reading the log): a small Python helper runs there and answers in JSON.
+- `Cluster` puts these together with the configuration, the `PathMap`, the `JobRegistry` and the `JobMonitor`, and is what the tools call.
+
+The design follows [opm-container-scaling](https://github.com/sintefmath/opm-container-scaling): small callable classes, one per file, that receive their runner, and `get_…` functions that choose the implementation.
+
+### Source layout
+
+```
+opm_flow_mcp/
+  server.py              MCP server: tool registration, logging, main()
+  settings.py            paths taken from environment variables
+  results.py             reading EGRID/INIT/UNRST/SMSPEC, extraction, plots
+  runners/               how commands are executed
+    local_runner.py        LocalRunner (subprocess.run)
+    ssh_runner.py          SshRunner (ssh <hostname> command)
+    get_runner.py          get_runner(hostname)
+    command_error.py       CommandError: explanation + command, return code, stdout, stderr
+    json_output.py         run_json / parse_json
+    remote_files.py        RemoteFiles: mkdir, stat, list, tail through a runner
+  clusters/              queueing systems
+    cluster.py             Cluster: submit, job_status, list_output_files, list_queues
+    cluster_config.py      ClusterConfig, Queue (the JSON configuration file)
+    path_map.py            PathMap (local path <-> cluster path)
+    base_submitter.py      BaseSubmitter
+    slurm/ lsf/ local/     SlurmSubmitter, LsfSubmitter, LocalSubmitter
+    get_submitter.py       get_submitter(scheduler, runner)
+    job.py job_script.py   JobSpec, the bash job script
+    job_registry.py        JobRegistry (job id -> configuration, persisted)
+    job_monitor.py         JobMonitor (scheduler state + job status file)
+  simulation/            flow on this machine
+    run.py                 Run: a background flow process started by run_deck
+    deck.py                argument checks (deck, output dir, flow options)
+    deck_validator.py      DeckValidator (opmi)
+    dbg_parser.py          .DBG/.PRT parsing
+    flow_options.py        FlowOptions (flow --help-all)
+  tasks/                 MCP tasks extension (Task, TasksExtension)
+  tools/                 the blocking implementations behind the MCP tools
+fake_lsf/                dummy bsub/bjobs/bqueues for the tests
+```
+
+### Machine-readable scheduler output
+
+| | Command | Format |
+|---|---|---|
+| SLURM | `squeue --me --states=all --json`, `sacct -X --json`, `scontrol show partition --json` | JSON |
+| SLURM built without the JSON plugin | `squeue -o "%i\|%T\|…"`, `sacct --parsable2 -o …`, `sinfo -o "%R\|%a\|…"` | explicit `\|`-separated fields |
+| SLURM | `sbatch --parsable` | the bare job id |
+| LSF | `bjobs -json -o "jobid stat exit_code …"`, `bqueues -json -o "…"` | JSON |
+| LSF | `bsub` | no structured output: the id is taken from `Job <id>` in its message; if that is missing, the job is looked up by its unique name with `bjobs -json -J <name>` |
+
+JSON is always tried first. Some SLURM installations are built without the JSON serializer (`--json` fails with `serializer_required`); the server notices this on the first query, logs it, and uses the delimited field form from then on. It never reads the human-readable tables.
+
+Every job script also writes `<CASE>.job_status.json` in the output directory when it starts and when flow exits. Schedulers forget finished jobs after a few minutes (and SLURM accounting is often off), so this file is what supplies the exit code afterwards.
+
+The only free text that is read is the `Job <id>` in bsub's message and `flow --help-all`; neither has a structured form.
+
+### Configuration file
+
+Point `OPM_MCP_CLUSTER_CONFIG` at a JSON file; see [cluster.example.json](cluster.example.json).
+
+```json
+{
+  "hostname": "cluster.example.com",
+  "scheduler": "slurm",
+  "default_queue": "normal",
+  "flow_binary": "flow",
+  "setup_commands": ["module load opm-simulators"],
+  "work_dir": "/reservoir/opm_flow_mcp_runs",
+  "queues": [
+    {"name": "normal", "cores_per_node": 32, "memory_gb_per_node": 128, "max_wall_time_minutes": 2880},
+    {"name": "bigmem", "cores_per_node": 64, "submit_args": ["--account=reservoir"]}
+  ],
+  "path_map": [{"local": "H:", "remote": "/reservoir"}]
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `scheduler` | `slurm`, `lsf` or `local` (no queueing system). Required. |
+| `hostname` | Host to reach with ssh. Leave it out to run the scheduler commands on this machine. One host per file. |
+| `queues` | One entry per queue/partition: `name`, `cores_per_node` (required), and optionally `memory_gb_per_node`, `max_wall_time_minutes`, `description`, `submit_args` (extra `sbatch`/`bsub` arguments). |
+| `default_queue` | Queue used when a call names none. |
+| `flow_binary` | flow on the execution host. Default `flow`. |
+| `mpi_command` | Launcher prefix for more than one core. Default `["mpirun", "-np", "{cores}"]`. |
+| `setup_commands` | Shell lines run in the job script before flow, e.g. `module load …`. |
+| `work_dir` | Where output directories go when a call gives no `output_dir`. Default: `opm_flow_mcp_runs/` next to the deck. |
+| `path_map` | Optional `{"local", "remote"}` prefixes. A deck or output path below a `local` prefix is rewritten to the `remote` one; the longest prefix wins; drive letters compare case-insensitively and `\` becomes `/`. A path that is already absolute on the server passes through. |
+| `python` | Python 3 on the execution host for the file helper. Default `python3`. |
+| `ssh_command`, `ssh_options`, `shell_init` | ssh executable, its options (default `-o BatchMode=yes -o ConnectTimeout=15`), and a shell line run before every remote command (e.g. `source /etc/profile` if `sbatch` is not on the non-interactive PATH). |
+| `command_timeout_seconds` | Timeout for each scheduler/ssh command. Default 60. |
+
+ssh must work without a password prompt (key or agent); `BatchMode=yes` makes it fail at once otherwise.
+
+### Jobs
+
+`cores` is the number of MPI processes. Jobs are fixed to one node, so `cores` cannot exceed the queue's `cores_per_node`. The server keeps a dictionary `job_id → job configuration` (queue, cores, paths, command line, log file) and saves it to `OPM_MCP_JOB_STORE`, so job ids stay valid after a restart.
+
+### Errors
+
+A failed command is reported with a one-sentence explanation followed by the exact command, its return code and its complete stderr and stdout:
+
+```
+CommandError: Could not submit the job with sbatch on pilatusslurm: the remote command exited with return code 1 (through ssh on host 'pilatusslurm').
+command: ssh -o BatchMode=yes -o ConnectTimeout=15 pilatusslurm 'sbatch --parsable --partition=no_such_partition …'
+return code: 1
+--- stderr ---
+sbatch: error: invalid partition specified: no_such_partition
+sbatch: error: Batch job submission failed: Invalid partition name specified
+--- stdout ---
+<empty>
+```
+
+ssh connection failures (return code 255), missing executables, timeouts, output that is not valid JSON, an invalid configuration file and bad requests (unknown queue, too many cores, missing deck, untranslatable path) each get their own explanation. A broken configuration file does not stop the server; the job tools report it.
+
+### MCP tasks
+
+`job_status` with `timeout_seconds > 0` can take as long as the simulation. For clients that declare the tasks extension (`io.modelcontextprotocol/tasks`, protocol 2026-07-28) the server answers such a call with a task handle and serves `tasks/get` and `tasks/cancel` ([opm_flow_mcp/tasks/](opm_flow_mcp/tasks/)). All other clients get the ordinary blocking call. The earlier experimental task form of protocol 2025-11-25 is not served, because the MCP SDK does not deliver it.
+
+### Limitations of the job tools
+
+- One host, one node per job. No job arrays: an ensemble is one job per member.
+- No cancel tool yet; use `scancel`/`bkill` with the job id.
+- The local output tools (`extract_summary`, plots, …) need the output files on a path this machine can read, i.e. a shared file system covered by `path_map`.
 
 ## How Claude Code talks to the server
 
@@ -199,7 +349,7 @@ Three parties are involved, and the model never talks to the server directly:
 
 - **The model (Claude)** sees only the *descriptions* of the tools: name, docstring and input schema. When it wants to use one, it answers with a structured *tool-use request* and stops there.
 - **The harness (Claude Code)** owns the connection. It starts the server, asks it which tools it has, checks your permission settings, sends each tool call to the server and puts the result back into the conversation.
-- **The MCP server (`opm_flow_mcp.py`)** is an ordinary local process. It gets requests on **stdin**, answers on **stdout** and runs `opmi`/`flow` as child processes.
+- **The MCP server (the `opm_flow_mcp` package)** is an ordinary local process. It gets requests on **stdin**, answers on **stdout** and runs `opmi`/`flow` as child processes.
 
 ```mermaid
 flowchart LR
@@ -338,12 +488,14 @@ claude mcp add opm-flow -- uv run --directory /Users/kjetilo/projects/opm-clean/
 
 ## Configuration (environment variables)
 
-- `OPM_FLOW_BINARY`: the flow executable. Default: `../build/opm-simulators/bin/flow`, relative to `opm_flow_mcp.py`.
+- `OPM_FLOW_BINARY`: the flow executable. Default: `../build/opm-simulators/bin/flow`, relative to this project.
 - `OPM_OPMI_BINARY`: the opmi executable. Default: `../build/opm-common/bin/opmi`.
 - `OPM_MCP_WORKDIR`: where run directories go when you don't give `output_dir`. Default: `$TMPDIR/opm_flow_mcp`.
 - `OPM_MCP_LOG_FILE`: the log file. Default: `logs/opm_flow_mcp.log` in this directory. It rotates at 10 MB and keeps 5 old files.
 - `OPM_MCP_LOG_LEVEL`: `INFO` by default. Set it to `DEBUG` to also log full tool results and opmi's stderr.
 - `OPM_PYTHON_PATH`: where to find the `opm` Python package, as a list separated by `os.pathsep`. Default: `../build/opm-common/python`.
+- `OPM_MCP_CLUSTER_CONFIG`: the cluster configuration file (see above). Default: none, jobs run on this machine without a queue.
+- `OPM_MCP_JOB_STORE`: where submitted jobs are remembered. Default: `opm_flow_mcp_jobs.json` next to the log file.
 
 ## Logging
 
@@ -367,3 +519,11 @@ uv run pytest -s
 ```
 
 The test starts the server as a stdio subprocess with the SDK's `Client` and calls all nine tools. It runs `SPE1CASE1.DATA` and a broken copy of it (with `EQLDIMSWRONG`, written to a temp directory), then extracts and plots its output. It also plots `PERMX` on a dry run of the 2D corner-point cross-section `spe10model1/SPE10_MODEL1_CP.DATA` (100×1×20).
+
+[test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
+
+```sh
+OPM_MCP_TEST_SLURM_HOST=pilatusslurm uv run pytest -s test_cluster.py -k slurm
+```
+
+Not tested: reading cluster output through a mapped local path, which needs a file system shared between this machine and the cluster.
