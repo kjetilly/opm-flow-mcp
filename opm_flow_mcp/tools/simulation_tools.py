@@ -8,6 +8,7 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from .. import settings
 from ..simulation import (
     RUNS,
     DeckValidator,
@@ -27,6 +28,9 @@ def tool_validate_deck(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_run_deck(arguments: dict[str, Any]) -> dict[str, Any]:
+    if not settings.config().local.enabled:  # the tool is not even registered then; this guards direct calls
+        raise ToolError("Runs on this machine are disabled in the configuration (local.enabled is false). "
+                        "Use submit_job to run on the cluster.")
     flow = check_flow()
     deck = resolve_deck(arguments.get("deck_path", ""))
     out = make_output_dir(deck, arguments.get("output_dir"), "run")

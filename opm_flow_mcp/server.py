@@ -30,7 +30,8 @@ module to a rotating log file, together with flow/opmi process starts and exits.
 stdout is reserved for protocol messages.
 
 Configuration (environment variables):
-  OPM_FLOW_BINARY   path to the flow executable
+  OPM_FLOW_BINARY   path to the flow executable (local.flow_binary in the configuration file
+                    takes precedence)
                     (default: ../build/opm-simulators/bin/flow relative to this file)
   OPM_OPMI_BINARY   path to the opmi executable used by validate_deck
                     (default: ../build/opm-common/bin/opmi relative to this file)
@@ -40,9 +41,9 @@ Configuration (environment variables):
   OPM_MCP_LOG_LEVEL log level, e.g. DEBUG to also log full tool results (default: INFO)
   OPM_PYTHON_PATH   directories holding the opm Python package (os.pathsep separated;
                     default: ../build/opm-common/python relative to the project)
-  OPM_MCP_CLUSTER_CONFIG  JSON file describing the host, scheduler, queues and path mapping
-                    used by the job tools (default: none = run jobs on this machine without
-                    a queueing system; see cluster.example.json)
+  OPM_MCP_CONFIG    JSON configuration file with two optional sections (see config.example.json):
+                    "local" {"enabled": true|false, "flow_binary": path} and "cluster" (host,
+                    scheduler, queues, path mapping). Default: none = local runs only.
   OPM_MCP_JOB_STORE JSON file in which submitted jobs are remembered across restarts
                     (default: opm_flow_mcp_jobs.json next to the log file)
 """
@@ -119,20 +120,22 @@ def _summarize(value: Any, limit: int = 2000) -> str:
 # MCP server
 # ---------------------------------------------------------------------------
 
+INSTRUCTIONS = (
+    "Tools for validating and running OPM Flow reservoir simulations. Typical workflow: "
+    "validate_deck -> run_deck -> poll simulation_status -> simulation_result. "
+    "To work with the output files of a finished (or running) simulation: output_inventory "
+    "lists what is available, extract_summary / extract_cell_data return the numbers "
+    "(or write CSV/JSON/NPZ files), plot_cell_property and plot_summary make PNG plots. "
+    "Point them at a run with run_id, case_path, or deck_path (+ output_dir). "
+    "Jobs (on a cluster if one is configured, see below): list_queues -> submit_job or "
+    "submit_ensemble (returns job ids) -> job_status -> list_job_output_files. "
+    "flow_options lists the command line options flow accepts."
+)
+
 mcp = MCPServer(
     name="opm-flow",
     version=SERVER_VERSION,
-    instructions=(
-        "Tools for validating and running OPM Flow reservoir simulations. Typical workflow: "
-        "validate_deck -> run_deck -> poll simulation_status -> simulation_result. "
-        "To work with the output files of a finished (or running) simulation: output_inventory "
-        "lists what is available, extract_summary / extract_cell_data return the numbers "
-        "(or write CSV/JSON/NPZ files), plot_cell_property and plot_summary make PNG plots. "
-        "Point them at a run with run_id, case_path, or deck_path (+ output_dir). "
-        "For runs on a compute cluster (SLURM/LSF queue, possibly through ssh): list_queues -> "
-        "submit_job or submit_ensemble (returns job ids) -> job_status -> list_job_output_files. "
-        "flow_options lists the command line options flow accepts."
-    ),
+    instructions=INSTRUCTIONS,
     extensions=[TasksExtension(task_tools={"job_status"})],
 )
 
@@ -583,8 +586,10 @@ async def list_job_output_files(
 @mcp.tool()
 async def flow_options(
     where: Annotated[
-        str, Field(description="'local' = the flow executable on this machine, 'cluster' = the flow "
-                               "executable used by submit_job (they can be different versions).")] = "local",
+        str | None,
+        Field(description="'local' = the flow executable on this machine, 'cluster' = the flow executable "
+                          "used by submit_job (they can be different versions). Default: 'local', or "
+                          "'cluster' when local runs are disabled.")] = None,
     pattern: Annotated[
         str | None,
         Field(description="Only options whose name or description contains this text (case-insensitive), "
@@ -600,8 +605,30 @@ async def flow_options(
     return await _invoke("flow_options", job_tools.tool_flow_options, args)
 
 
+def apply_config() -> None:
+    """Shape the server to the configuration before it starts answering: tell the model where
+    simulations can run, and withdraw the tools that the configuration switches off."""
+    try:
+        config = settings.config()
+    except ConfigError as exc:
+        # Keep every tool; those that need the configuration report this error in full.
+        logger.error("configuration problem: %s", exc)
+        print(f"[opm-flow-mcp] configuration problem: {exc}", file=sys.stderr, flush=True)
+        mcp._lowlevel_server.instructions = (
+            INSTRUCTIONS + f" WARNING: the server's configuration file is broken, so running simulations "
+            f"will fail until the user fixes it: {exc}")
+        return
+    mode = config.describe_mode()
+    mcp._lowlevel_server.instructions = INSTRUCTIONS + " " + mode
+    logger.info("configuration %s: %s", config.source, mode)
+    if not config.local.enabled:
+        mcp.remove_tool("run_deck")
+        logger.info("local runs are disabled: tool run_deck removed")
+
+
 def main() -> None:
     log_file = setup_logging()
+    apply_config()
     logger.info("starting opm-flow-mcp %s (pid %d); flow=%s opmi=%s workdir=%s",
                 SERVER_VERSION, os.getpid(), settings.flow_binary(),
                 settings.opmi_binary(), settings.work_root())

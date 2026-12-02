@@ -28,11 +28,10 @@ def get_cluster() -> Cluster:
     global _cluster
     with _cluster_lock:
         if _cluster is None:
-            path = settings.cluster_config_file()
-            if path:
-                config = ClusterConfig.from_file(path)
-            else:
-                config = ClusterConfig.local_default(str(settings.flow_binary()), str(settings.work_root()))
+            server_config = settings.config()
+            # Without a cluster section, jobs run on this machine in a pseudo-queue "local".
+            config = server_config.cluster or ClusterConfig.local_default(
+                str(settings.flow_binary()), str(settings.work_root()))
             _cluster = Cluster(config, store=settings.job_store())
             logger.info("cluster target: %s (configuration: %s, queues: %s)", config.target, config.source,
                         [q.name for q in config.queues])
@@ -40,7 +39,10 @@ def get_cluster() -> Cluster:
 
 
 def tool_list_queues(arguments: dict[str, Any]) -> dict[str, Any]:
-    return get_cluster().list_queues()
+    config = settings.config()
+    result = get_cluster().list_queues()
+    return {"cluster_configured": config.cluster is not None, "local_runs_enabled": config.local.enabled,
+            "mode": config.describe_mode(), **result}
 
 
 def tool_submit_job(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -51,6 +53,9 @@ def tool_submit_job(arguments: dict[str, Any]) -> dict[str, Any]:
         flow_args=extra_flow_args(arguments.get("extra_args")),
         wall_time_minutes=arguments.get("wall_time_minutes"))
     job["note"] = "Job submitted. Use job_status with this job_id, then list_job_output_files."
+    if settings.config().cluster is None:
+        job["note"] = ("No cluster is configured: this job runs on this machine as a background process, "
+                       "not through a queueing system. " + job["note"])
     return job
 
 
@@ -135,7 +140,11 @@ def tool_list_job_output_files(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_flow_options(arguments: dict[str, Any]) -> dict[str, Any]:
-    where = arguments.get("where", "local")
+    local_enabled = settings.config().local.enabled
+    where = arguments.get("where") or ("local" if local_enabled else "cluster")
+    if where == "local" and not local_enabled:
+        raise ToolError("Runs on this machine are disabled in the configuration (local.enabled is false), so "
+                        "there is no local flow to describe. Use where='cluster'.")
     if where == "local":
         options = FlowOptions(LocalRunner(), str(check_flow()))
     elif where == "cluster":

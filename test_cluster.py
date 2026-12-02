@@ -38,6 +38,7 @@ from opm_flow_mcp.clusters import (
 )
 from opm_flow_mcp.clusters.lsf.lsf_submitter import RE_BSUB_JOB
 from opm_flow_mcp.runners import CommandError, LocalRunner, SshRunner, run_json
+from opm_flow_mcp.server_config import ServerConfig
 from opm_flow_mcp.simulation import FlowOptions
 
 HERE = Path(__file__).resolve().parent
@@ -106,8 +107,31 @@ def test_config_file_errors(tmp_path: Path) -> None:
     bad.write_text("{not json")
     with pytest.raises(ConfigError, match="not valid JSON"):
         ClusterConfig.from_file(bad)
-    example = ClusterConfig.from_file(HERE / "cluster.example.json")
-    assert example.scheduler == "slurm" and len(example.queues) == 2
+    example = ServerConfig.from_file(HERE / "config.example.json")
+    assert example.local.enabled and example.local.flow_binary == "/usr/bin/flow"
+    assert example.cluster.scheduler == "slurm" and len(example.cluster.queues) == 2
+
+
+def test_server_config() -> None:
+    queues = [{"name": "q", "cores_per_node": 4}]
+    default = ServerConfig()
+    assert default.local.enabled and default.cluster is None and "NO CLUSTER IS CONFIGURED" in default.describe_mode()
+    both = ServerConfig.from_dict({"local": {"flow_binary": "/opt/flow"},
+                                   "cluster": {"scheduler": "slurm", "hostname": "hpc", "queues": queues}}, "t")
+    assert both.local.enabled and both.local.flow_binary == "/opt/flow" and both.cluster.hostname == "hpc"
+    assert "SLURM on host hpc" in both.describe_mode() and "also available" in both.describe_mode()
+    only_cluster = ServerConfig.from_dict({"local": {"enabled": False},
+                                           "cluster": {"scheduler": "lsf", "queues": queues}}, "t")
+    assert "DISABLED" in only_cluster.describe_mode()
+    for data, message in [
+        ({"local": {"enabled": False}}, "could not run anything"),
+        ({"local": {"enabled": "no"}}, "must be true or false"),
+        ({"local": {"flow": "x"}}, "unknown key"),
+        ({"scheduler": "slurm", "queues": queues}, "belong inside a \"cluster\" object"),
+        ({"cluster": {"scheduler": "slurm", "queues": []}}, "section 'cluster'.*non-empty list"),
+    ]:
+        with pytest.raises(ConfigError, match=message):
+            ServerConfig.from_dict(data, "t")
 
 
 def test_parse_flow_help() -> None:
@@ -236,15 +260,18 @@ def test_runner_errors_keep_full_output() -> None:
 # ---------------------------------------------------------------------------
 
 
-def server_params(tmp: Path, config: dict | None, env: dict[str, str] | None = None) -> StdioServerParameters:
+def server_params(tmp: Path, config: dict | None, env: dict[str, str] | None = None,
+                  local: dict | None = None) -> StdioServerParameters:
+    """`config` is the "cluster" section of the configuration file, `local` its "local" section."""
     server_env = {"OPM_MCP_LOG_FILE": str(tmp / "logs" / "server.log"), "PATH": os.environ["PATH"],
                   "HOME": os.environ.get("HOME", ""), **(env or {})}
     if "SSH_AUTH_SOCK" in os.environ:
         server_env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
-    if config is not None:
-        path = tmp / "cluster.json"
-        path.write_text(json.dumps(config, indent=2))
-        server_env["OPM_MCP_CLUSTER_CONFIG"] = str(path)
+    if config is not None or local is not None:
+        sections = {"cluster": config, "local": local}
+        path = tmp / "config.json"
+        path.write_text(json.dumps({k: v for k, v in sections.items() if v is not None}, indent=2))
+        server_env["OPM_MCP_CONFIG"] = str(path)
     return StdioServerParameters(command=sys.executable, args=["-m", "opm_flow_mcp"], cwd=str(HERE), env=server_env)
 
 
@@ -497,8 +524,12 @@ async def scheduler_down_scenario(tmp: Path) -> None:
     async with Client(server_params(bad, {"scheduler": "lsf", "queues": []})) as client:
         text = await call_error(client, "list_queues")
         assert "ConfigError" in text and "'queues' must be a non-empty list" in text
-        # The rest of the server keeps working with a broken cluster configuration.
-        assert (await call(client, "flow_options", pattern="threads"))["num_options"] >= 1
+        # A broken configuration file is announced up front and reported by every tool that runs
+        # something, since the file decides where runs are allowed. Other tools keep working.
+        assert "configuration file is broken" in client.instructions
+        text = await call_error(client, "run_deck", deck_path=str(SPE1))
+        assert "ConfigError" in text and "'queues' must be a non-empty list" in text
+        assert (await call(client, "validate_deck", deck_path=str(SPE1)))["valid"] is True
 
 
 def test_scheduler_unavailable(tmp_path: Path) -> None:
@@ -508,9 +539,14 @@ def test_scheduler_unavailable(tmp_path: Path) -> None:
 async def local_scenario(tmp: Path) -> None:
     """No configuration file: jobs are plain background processes on this machine."""
     async with Client(server_params(tmp, None, {"OPM_MCP_WORKDIR": str(tmp / "work")})) as client:
+        # The server says so up front, in its instructions and in list_queues.
+        assert "NO CLUSTER IS CONFIGURED" in client.instructions
         q = await call(client, "list_queues")
         assert q["scheduler"] == "local" and q["queues"][0]["cores_per_node"] == os.cpu_count()
+        assert q["cluster_configured"] is False and q["local_runs_enabled"] is True
+        assert "NO CLUSTER IS CONFIGURED" in q["mode"]
         job = await call(client, "submit_job", deck_path=str(SPE1), cores=1)
+        assert job["note"].startswith("No cluster is configured")
         assert job["job_id"].startswith("local-") and job["output_dir"].startswith(str(tmp / "work"))
         st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=120, poll_interval_seconds=0.5)
         print("local job     :", job["job_id"], st["state"])
@@ -523,6 +559,42 @@ async def local_scenario(tmp: Path) -> None:
 
 def test_local_submitter(tmp_path: Path) -> None:
     asyncio.run(local_scenario(tmp_path))
+
+
+async def local_disabled_scenario(tmp: Path) -> None:
+    """local.enabled = false: only cluster runs. run_deck is not offered at all."""
+    config, env = lsf_setup(tmp)
+    async with Client(server_params(tmp, config, env, local={"enabled": False})) as client:
+        names = {t.name for t in (await client.list_tools()).tools}
+        assert "run_deck" not in names and {"submit_job", "job_status", "validate_deck"} <= names
+        assert "DISABLED" in client.instructions and "LSF on this machine" in client.instructions
+        q = await call(client, "list_queues")
+        assert q["local_runs_enabled"] is False and q["cluster_configured"] is True
+        opts = await call(client, "flow_options", pattern="threads")  # defaults to the cluster's flow
+        assert opts["where"] == "cluster"
+        text = await call_error(client, "flow_options", where="local")
+        assert "disabled in the configuration" in text
+        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "o"))
+        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=120, poll_interval_seconds=0.5)
+        assert st["state"] == "completed"
+
+    # local.flow_binary is the flow used for local runs.
+    other = tmp / "other"
+    other.mkdir()
+    async with Client(server_params(other, None, local={"flow_binary": str(tmp / "no" / "flow")})) as client:
+        assert "run_deck" in {t.name for t in (await client.list_tools()).tools}
+        text = await call_error(client, "run_deck", deck_path=str(SPE1))
+        assert str(tmp / "no" / "flow") in text
+    working = tmp / "working"
+    working.mkdir()
+    async with Client(server_params(working, None, local={"flow_binary": str(FLOW)})) as client:
+        r = await call(client, "run_deck", deck_path=str(SPE1), output_dir=str(working / "run"), wait=True,
+                       extra_args=["--enable-dry-run=true"])
+        assert r["return_code"] == 0 and r["command"][0] == str(FLOW)
+
+
+def test_local_runs_can_be_disabled(tmp_path: Path) -> None:
+    asyncio.run(local_disabled_scenario(tmp_path))
 
 
 # ---------------------------------------------------------------------------

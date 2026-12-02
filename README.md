@@ -201,7 +201,7 @@ flowchart TD
 
 ## Running on a cluster (SLURM, LSF) or locally
 
-The job tools (`list_queues`, `submit_job`, `submit_ensemble`, `job_status`, `list_job_output_files`) run flow through a queueing system. Without a configuration file they start the same job script with bash as a background process on this machine (this needs bash), so the same calls work everywhere.
+The job tools (`list_queues`, `submit_job`, `submit_ensemble`, `job_status`, `list_job_output_files`) run flow through a queueing system. Without a `cluster` section in the configuration file they start the same job script with bash as a background process on this machine (this needs bash), so the same calls work everywhere.
 
 ### Layering
 
@@ -229,7 +229,8 @@ The design follows [opm-container-scaling](https://github.com/sintefmath/opm-con
 ```
 opm_flow_mcp/
   server.py              MCP server: tool registration, logging, main()
-  settings.py            paths taken from environment variables
+  settings.py            paths taken from environment variables and the configuration file
+  server_config.py       ServerConfig: the "local" and "cluster" sections of the configuration file
   results.py             reading EGRID/INIT/UNRST/SMSPEC, extraction, plots
   runners/               how commands are executed
     local_runner.py        LocalRunner (subprocess.run)
@@ -277,23 +278,48 @@ The only free text that is read is the `Job <id>` in bsub's message and `flow --
 
 ### Configuration file
 
-Point `OPM_MCP_CLUSTER_CONFIG` at a JSON file; see [cluster.example.json](cluster.example.json).
+Point `OPM_MCP_CONFIG` at a JSON file; see [config.example.json](config.example.json). It has two optional sections:
 
 ```json
 {
-  "hostname": "cluster.example.com",
-  "scheduler": "slurm",
-  "default_queue": "normal",
-  "flow_binary": "flow",
-  "setup_commands": ["module load opm-simulators"],
-  "work_dir": "/reservoir/opm_flow_mcp_runs",
-  "queues": [
-    {"name": "normal", "cores_per_node": 32, "memory_gb_per_node": 128, "max_wall_time_minutes": 2880},
-    {"name": "bigmem", "cores_per_node": 64, "submit_args": ["--account=reservoir"]}
-  ],
-  "path_map": [{"local": "H:", "remote": "/reservoir"}]
+  "local": {
+    "enabled": true,
+    "flow_binary": "/usr/bin/flow"
+  },
+  "cluster": {
+    "hostname": "cluster.example.com",
+    "scheduler": "slurm",
+    "default_queue": "normal",
+    "flow_binary": "flow",
+    "setup_commands": ["module load opm-simulators"],
+    "work_dir": "/reservoir/opm_flow_mcp_runs",
+    "queues": [
+      {"name": "normal", "cores_per_node": 32, "memory_gb_per_node": 128, "max_wall_time_minutes": 2880},
+      {"name": "bigmem", "cores_per_node": 64, "submit_args": ["--account=reservoir"]}
+    ],
+    "path_map": [{"local": "H:", "remote": "/reservoir"}]
+  }
 }
 ```
+
+**`local`** controls runs on the machine the server runs on.
+
+| Key | Meaning |
+|---|---|
+| `enabled` | `true` by default. With `false` only cluster runs are possible: the `run_deck` tool is not offered at all, and `flow_options` describes the cluster's flow. Needs a `cluster` section. |
+| `flow_binary` | Path of flow on this machine. Takes precedence over `OPM_FLOW_BINARY`. |
+
+What the three combinations mean:
+
+| `local.enabled` | `cluster` section | Result |
+|---|---|---|
+| true (or no file) | absent | Everything runs on this machine. `submit_job`/`submit_ensemble` also run here, as background processes in a pseudo-queue `local`. |
+| true | present | `run_deck` runs here; `submit_job`/`submit_ensemble` go to the cluster. |
+| false | present | Cluster only. |
+
+The server tells the model which of these applies: the sentence is appended to the server instructions the client reads at startup, and `list_queues` returns it as `mode` together with `cluster_configured` and `local_runs_enabled`. Without a cluster the instructions say so in capitals, and each `submit_job` result notes that the job ran on this machine.
+
+**`cluster`** describes the cluster.
 
 | Key | Meaning |
 |---|---|
@@ -331,7 +357,7 @@ sbatch: error: Batch job submission failed: Invalid partition name specified
 <empty>
 ```
 
-ssh connection failures (return code 255), missing executables, timeouts, output that is not valid JSON, an invalid configuration file and bad requests (unknown queue, too many cores, missing deck, untranslatable path) each get their own explanation. A broken configuration file does not stop the server; the job tools report it.
+ssh connection failures (return code 255), missing executables, timeouts, output that is not valid JSON, an invalid configuration file and bad requests (unknown queue, too many cores, missing deck, untranslatable path) each get their own explanation. A broken configuration file does not stop the server: the instructions carry a warning, and every tool that would run something reports the error.
 
 ### MCP tasks
 
@@ -488,13 +514,13 @@ claude mcp add opm-flow -- uv run --directory /Users/kjetilo/projects/opm-clean/
 
 ## Configuration (environment variables)
 
-- `OPM_FLOW_BINARY`: the flow executable. Default: `../build/opm-simulators/bin/flow`, relative to this project.
+- `OPM_FLOW_BINARY`: the flow executable (`local.flow_binary` in the configuration file takes precedence). Default: `../build/opm-simulators/bin/flow`, relative to this project.
 - `OPM_OPMI_BINARY`: the opmi executable. Default: `../build/opm-common/bin/opmi`.
 - `OPM_MCP_WORKDIR`: where run directories go when you don't give `output_dir`. Default: `$TMPDIR/opm_flow_mcp`.
 - `OPM_MCP_LOG_FILE`: the log file. Default: `logs/opm_flow_mcp.log` in this directory. It rotates at 10 MB and keeps 5 old files.
 - `OPM_MCP_LOG_LEVEL`: `INFO` by default. Set it to `DEBUG` to also log full tool results and opmi's stderr.
 - `OPM_PYTHON_PATH`: where to find the `opm` Python package, as a list separated by `os.pathsep`. Default: `../build/opm-common/python`.
-- `OPM_MCP_CLUSTER_CONFIG`: the cluster configuration file (see above). Default: none, jobs run on this machine without a queue.
+- `OPM_MCP_CONFIG`: the configuration file with the `local` and `cluster` sections (see above). Default: none, everything runs on this machine.
 - `OPM_MCP_JOB_STORE`: where submitted jobs are remembered. Default: `opm_flow_mcp_jobs.json` next to the log file.
 
 ## Logging
