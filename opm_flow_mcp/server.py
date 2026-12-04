@@ -74,7 +74,7 @@ from .simulation import RUNS
 from .tasks import TasksExtension
 from .tools import job_tools, simulation_tools
 
-SERVER_VERSION = "0.5.0"
+SERVER_VERSION = "1.0.0"
 LOG_FORMAT = "%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s: %(message)s"
 
 logger = logging.getLogger("opm_flow_mcp")

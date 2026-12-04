@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "opm-flow-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for OPM Flow: validate decks, run reservoir simulations locally or on a SLURM/LSF cluster, monitor jobs, and extract and plot results",
+  "author": { "name": "Kjetil Olsen Lye" },
+  "repository": "https://github.com/kjetilly/opm-flow-mcp",
+  "license": "GPL-3.0-or-later",
+  "keywords": ["opm", "reservoir-simulation", "mcp", "slurm", "lsf"]
+}

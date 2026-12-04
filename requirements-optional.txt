@@ -1,0 +1,4 @@
+# Installed by scripts/launch.py after requirements.txt, one line at a time; a package that
+# cannot be installed (no wheel for this Python or platform) is skipped with a warning.
+# opm.io.ecl for the output tools (output_inventory, extract_*, plot_*).
+opm>=2025.10

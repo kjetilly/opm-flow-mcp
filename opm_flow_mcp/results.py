@@ -48,19 +48,32 @@ def opm_ecl():
     global _ecl
     if _ecl is not None:
         return _ecl
-    paths = os.environ.get("OPM_PYTHON_PATH", str(DEFAULT_OPM_PYTHON))
+    paths = os.environ.get("OPM_PYTHON_PATH") or str(DEFAULT_OPM_PYTHON)
+    added = []
     for p in reversed([p for p in paths.split(os.pathsep) if p]):
         p = str(Path(p).expanduser().resolve())
-        if p not in sys.path:
+        if p not in sys.path and Path(p).is_dir():
             sys.path.insert(0, p)
+            added.append(p)
     try:
         import opm.io.ecl as ecl  # noqa: PLC0415
-    except ImportError as exc:
-        raise ToolError(
-            f"Could not import the opm-common Python bindings (opm.io.ecl): {exc}. Configure the "
-            f"build with -DOPM_ENABLE_PYTHON=ON -DPython3_EXECUTABLE=<this server's python>, run "
-            f"`ninja opmcommon_python`, and/or set OPM_PYTHON_PATH (searched: {paths})."
-        ) from exc
+    except ImportError as first:
+        # The build tree may be built for another Python version: fall back to an installed
+        # `opm` package (pip install opm) before giving up.
+        for p in added:
+            sys.path.remove(p)
+        for name in [m for m in sys.modules if m == "opm" or m.startswith("opm.")]:
+            del sys.modules[name]
+        try:
+            import opm.io.ecl as ecl  # noqa: PLC0415
+        except ImportError as exc:
+            raise ToolError(
+                f"Could not import the opm-common Python bindings (opm.io.ecl): {exc}. Install them "
+                f"into this server's Python ({sys.executable}) with `pip install opm` (on macOS the "
+                f"wheel also needs `brew install cjson fmt`), or build them (-DOPM_ENABLE_PYTHON=ON "
+                f"-DPython3_EXECUTABLE=<this python>, `ninja opmcommon_python`) and set "
+                f"OPM_PYTHON_PATH (searched: {paths}; error from there: {first})."
+            ) from exc
     _ecl = ecl
     return ecl
 

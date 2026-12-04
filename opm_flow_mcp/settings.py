@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 import threading
 from pathlib import Path
@@ -15,7 +16,30 @@ PROJECT_DIR = PACKAGE_DIR.parent
 DEFAULT_FLOW = PROJECT_DIR.parent / "build" / "opm-simulators" / "bin" / "flow"
 DEFAULT_OPMI = PROJECT_DIR.parent / "build" / "opm-common" / "bin" / "opmi"
 DEFAULT_OPM_PYTHON = PROJECT_DIR.parent / "build" / "opm-common" / "python"
-DEFAULT_LOG_FILE = PROJECT_DIR / "logs" / "opm_flow_mcp.log"
+
+
+def state_dir() -> Path:
+    """Where logs and the job store go by default: OPM_MCP_DATA_DIR (set by scripts/launch.py,
+    which keeps its virtual environment there too), else the project directory."""
+    data = os.environ.get("OPM_MCP_DATA_DIR")
+    return Path(data).expanduser() if data else PROJECT_DIR
+
+
+def find_binary(configured: str | None, default: Path, name: str) -> Path:
+    """An explicitly configured path wins (a bare name is looked up on PATH); else the build
+    directory next to this project; else `name` on PATH. A path that does not exist is returned
+    as is, so the error names it."""
+    if configured:
+        if os.sep not in configured and (os.altsep or os.sep) not in configured:
+            found = shutil.which(configured)
+            if found:
+                return Path(found).resolve()
+        return Path(configured).expanduser().resolve()
+    if not default.is_file():
+        found = shutil.which(name)
+        if found:
+            return Path(found).resolve()
+    return default.resolve()
 
 
 _config: ServerConfig | None = None
@@ -23,7 +47,17 @@ _config_lock = threading.Lock()
 
 
 def config_file() -> str | None:
-    return os.environ.get("OPM_MCP_CONFIG") or None
+    """OPM_MCP_CONFIG, else config.json in OPM_MCP_DATA_DIR if there is one (for harnesses that
+    cannot pass environment variables or options to the server)."""
+    explicit = os.environ.get("OPM_MCP_CONFIG")
+    if explicit:
+        return explicit
+    data = os.environ.get("OPM_MCP_DATA_DIR")
+    if data:
+        default = Path(data).expanduser() / "config.json"
+        if default.is_file():
+            return str(default)
+    return None
 
 
 def config() -> ServerConfig:
@@ -39,16 +73,16 @@ def config() -> ServerConfig:
 
 def flow_binary() -> Path:
     """flow on this machine: local.flow_binary of the configuration file, else OPM_FLOW_BINARY,
-    else the build directory next to this project."""
+    else the build directory next to this project, else `flow` on PATH."""
     try:
         configured = config().local.flow_binary
     except ConfigError:
         configured = None
-    return Path(configured or os.environ.get("OPM_FLOW_BINARY", str(DEFAULT_FLOW))).expanduser().resolve()
+    return find_binary(configured or os.environ.get("OPM_FLOW_BINARY"), DEFAULT_FLOW, "flow")
 
 
 def opmi_binary() -> Path:
-    return Path(os.environ.get("OPM_OPMI_BINARY", str(DEFAULT_OPMI))).expanduser().resolve()
+    return find_binary(os.environ.get("OPM_OPMI_BINARY"), DEFAULT_OPMI, "opmi")
 
 
 def work_root() -> Path:
@@ -59,9 +93,10 @@ def work_root() -> Path:
 
 
 def log_file() -> Path:
-    return Path(os.environ.get("OPM_MCP_LOG_FILE", str(DEFAULT_LOG_FILE))).expanduser().resolve()
+    default = state_dir() / "logs" / "opm_flow_mcp.log"
+    return Path(os.environ.get("OPM_MCP_LOG_FILE") or default).expanduser().resolve()
 
 
 def job_store() -> Path:
     default = log_file().parent / "opm_flow_mcp_jobs.json"
-    return Path(os.environ.get("OPM_MCP_JOB_STORE", str(default))).expanduser().resolve()
+    return Path(os.environ.get("OPM_MCP_JOB_STORE") or default).expanduser().resolve()

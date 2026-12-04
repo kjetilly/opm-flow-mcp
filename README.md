@@ -369,7 +369,7 @@ ssh connection failures (return code 255), missing executables, timeouts, output
 - No cancel tool yet; use `scancel`/`bkill` with the job id.
 - The local output tools (`extract_summary`, plots, …) need the output files on a path this machine can read, i.e. a shared file system covered by `path_map`.
 
-## How Claude Code talks to the server
+## How an MCP client talks to the server (Claude Code as the example)
 
 Three parties are involved, and the model never talks to the server directly:
 
@@ -489,14 +489,107 @@ A tool call. The result appears twice: as human-readable `content` (pretty-print
 - **Where the setup lives:** `claude mcp add` saves the command (`uv run --directory … opm-flow-mcp`) in Claude Code's configuration. With `--scope project` it goes into a `.mcp.json` file you can commit, so teammates get the same server. `claude mcp list` or `/mcp` inside Claude Code shows whether the server is connected.
 - **Swapping clients:** nothing here is specific to Claude. Any MCP client (another IDE agent, the SDK's `Client` in [test_opm_flow_mcp.py](test_opm_flow_mcp.py), or a hand-written script that sends JSON lines) uses the same protocol.
 
-## Setup
+## Install
+
+The server is a plain stdio MCP server, so it works with any MCP client (harness). Nothing in the server or its launcher is specific to one of them.
+
+**Requirements:** Python 3.12 or newer with the `venv` module, and network access to PyPI the first time. Job scripts and local jobs need `bash`.
+
+### The launcher: dependencies through venv + pip
+
+Get the code (`git clone`, or unpack an archive) and use this as the server command in your MCP client:
+
+```sh
+python3 /path/to/opm-flow-mcp/scripts/launch.py
+```
+
+[scripts/launch.py](scripts/launch.py) uses only the standard library. It:
+
+1. creates a virtual environment in a data directory,
+2. runs `pip install -r requirements.txt` in it ([requirements.txt](requirements.txt): `mcp`, `numpy`, `matplotlib`), then tries each line of [requirements-optional.txt](requirements-optional.txt) (`opm`, for the output tools) and only warns if one cannot be installed,
+3. starts `python -m opm_flow_mcp` with that environment.
+
+Steps 1 and 2 run only when a requirements file or the Python version has changed. Everything the launcher and pip print goes to stderr and to `install.log` in the data directory, never to stdout, which belongs to the MCP protocol.
+
+| Option | Meaning |
+| --- | --- |
+| `--data-dir DIR` | Where the environment, `install.log` and the server's `logs/` go. Default: `$OPM_MCP_DATA_DIR`, else a per-user directory: `~/.local/share/opm-flow-mcp` (or `$XDG_DATA_HOME/opm-flow-mcp`), `~/Library/Application Support/opm-flow-mcp` on macOS, `%LOCALAPPDATA%\opm-flow-mcp` on Windows. |
+| `--install-only` | Install if needed and exit. |
+| `--reinstall` | Throw the environment away, install again and exit. |
+| `--quiet` | Print only errors. |
+
+A first installation with a cold pip cache can take longer than a client waits for a server to start (often 30 to 60 s). To avoid a failed first connection, install once by hand before you register the server:
+
+```sh
+python3 /path/to/opm-flow-mcp/scripts/launch.py --install-only
+```
+
+The server is configured through environment variables (see [Configuration](#configuration-environment-variables)); the two you are most likely to set are `OPM_MCP_CONFIG` (the JSON file with the `local` and `cluster` sections) and `OPM_FLOW_BINARY`. If `OPM_MCP_CONFIG` is not set, the server uses `config.json` in the data directory when there is one. Without them, everything runs on this machine with `flow` and `opmi` from `PATH`.
+
+### Registering the server in a client
+
+Every client needs the same three things: the command (`python3`), the argument (the path of `scripts/launch.py`) and, optionally, environment variables. Only the file they go in differs; check your client's documentation for where it is.
+
+Most clients (Claude Desktop, Cursor, Windsurf, Gemini CLI, Cline and others) use a JSON file with an `mcpServers` map:
+
+```json
+{
+  "mcpServers": {
+    "opm-flow": {
+      "command": "python3",
+      "args": ["/path/to/opm-flow-mcp/scripts/launch.py"],
+      "env": { "OPM_MCP_CONFIG": "/path/to/config.json" }
+    }
+  }
+}
+```
+
+VS Code (`.vscode/mcp.json`) uses the same entry under `"servers"` instead of `"mcpServers"`. Codex uses TOML (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.opm-flow]
+command = "python3"
+args = ["/path/to/opm-flow-mcp/scripts/launch.py"]
+env = { OPM_MCP_CONFIG = "/path/to/config.json" }
+```
+
+Clients with a command line usually have a one-liner, for example `claude mcp add opm-flow -- python3 /path/to/opm-flow-mcp/scripts/launch.py`.
+
+Of these, only Claude Code (`claude mcp add`) has been tested from the client side; the others are the same stdio command, exercised here with the MCP SDK's own client.
+
+### Without the launcher
+
+The project is also an ordinary Python package, so any environment manager works:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install ".[results]"    # then run: .venv/bin/opm-flow-mcp
+uv run --directory /path/to/opm-flow-mcp opm-flow-mcp          # uv creates the environment
+```
+
+### Agent Plugins 1.0.0 package
+
+The repository root is a plugin in the vendor-neutral [Agent Plugins 1.0.0](https://agent-plugins.org/specification) format, so a client that implements that specification can load the directory as it is:
+
+- [plugin.json](plugin.json): the manifest (`$schema`, name `opm-flow-mcp`, version, description, author, repository, license, keywords).
+- [mcp.json](mcp.json): one stdio server, `python3 ${PLUGIN_ROOT}/scripts/launch.py --data-dir ${PLUGIN_DATA}`. The virtual environment, `install.log` and the server's logs therefore go to the data directory the client keeps for the plugin, which survives updates.
+
+Both files validate against the published 1.0.0 JSON Schemas. Version 1.0.0 of the specification has no user settings, hooks or install step, which has two consequences:
+
+- **Configuration:** put the configuration file at `config.json` in the plugin's data directory (the launcher's `--data-dir`); the server reads it when `OPM_MCP_CONFIG` is not set. `list_queues` reports which file is in use.
+- **First start:** the dependencies are installed when the server is first started, which may exceed the client's start-up timeout once. Start the server again afterwards, or run `launch.py --install-only --data-dir <data directory>` by hand first.
+
+### The output tools and the `opm` package
+
+`output_inventory`, `extract_*` and `plot_*` need `opm.io.ecl` from the `opm` package. PyPI has no `opm` wheel for every Python version (none for 3.15 at the time of writing, 3.12 works); if your `python3` is such a version, start the launcher with a Python that has a wheel and run it once with `--reinstall`, or point `OPM_PYTHON_PATH` at a build tree. On macOS the `opm` wheel from PyPI links against Homebrew libraries, so it also needs `brew install cjson fmt`. On Linux the wheel is self-contained. The other tools work without it.
+
+## Setup (development checkout)
 
 ```sh
 cd opm-flow-mcp
 uv sync
 ```
 
-The output tools need the opm-common Python bindings (`opm.io.ecl`) in `build/opm-common/python`, compiled for the **same Python as this venv** (3.13):
+The output tools need the opm-common Python bindings (`opm.io.ecl`) in `build/opm-common/python`, compiled for the **same Python as this venv** (3.12 or newer; the example uses 3.13). If that import fails, the server falls back to an installed `opm` package (`uv sync --extra results`, or `pip install opm`):
 
 ```sh
 cd build
@@ -506,18 +599,21 @@ ninja opmcommon_python          # -> build/opm-common/python/opm/opmcommon_pytho
 
 This also enables the opm-simulators bindings (`ninja BlackOil GasWater OnePhase` → `build/opm-simulators/python/opm/simulators`). The server finds the opm package by itself. You don't need to set `PYTHONPATH`.
 
-## Register with Claude Code
+## Register a development checkout
+
+Use `uv run --directory /path/to/opm-flow-mcp opm-flow-mcp` as the server command in your client (see [Registering the server in a client](#registering-the-server-in-a-client)), for example:
 
 ```sh
-claude mcp add opm-flow -- uv run --directory /Users/kjetilo/projects/opm-clean/opm/opm-flow-mcp opm-flow-mcp
+claude mcp add opm-flow -- uv run --directory /path/to/opm-flow-mcp opm-flow-mcp
 ```
 
 ## Configuration (environment variables)
 
-- `OPM_FLOW_BINARY`: the flow executable (`local.flow_binary` in the configuration file takes precedence). Default: `../build/opm-simulators/bin/flow`, relative to this project.
+- `OPM_FLOW_BINARY`: the flow executable (`local.flow_binary` in the configuration file takes precedence). Default: `../build/opm-simulators/bin/flow`, relative to this project, and if that does not exist, `flow` on `PATH` (the same rule applies to `opmi` and `OPM_OPMI_BINARY`).
 - `OPM_OPMI_BINARY`: the opmi executable. Default: `../build/opm-common/bin/opmi`.
 - `OPM_MCP_WORKDIR`: where run directories go when you don't give `output_dir`. Default: `$TMPDIR/opm_flow_mcp`.
-- `OPM_MCP_LOG_FILE`: the log file. Default: `logs/opm_flow_mcp.log` in this directory. It rotates at 10 MB and keeps 5 old files.
+- `OPM_MCP_LOG_FILE`: the log file. Default: `logs/opm_flow_mcp.log` in this directory (`logs/opm_flow_mcp.log` in the launcher's data directory when started through `scripts/launch.py`). It rotates at 10 MB and keeps 5 old files.
+- `OPM_MCP_DATA_DIR`: default place for the log file and the job store. `scripts/launch.py` sets it to its data directory. Unset: this directory.
 - `OPM_MCP_LOG_LEVEL`: `INFO` by default. Set it to `DEBUG` to also log full tool results and opmi's stderr.
 - `OPM_PYTHON_PATH`: where to find the `opm` Python package, as a list separated by `os.pathsep`. Default: `../build/opm-common/python`.
 - `OPM_MCP_CONFIG`: the configuration file with the `local` and `cluster` sections (see above). Default: none, everything runs on this machine.
@@ -546,10 +642,14 @@ uv run pytest -s
 
 The test starts the server as a stdio subprocess with the SDK's `Client` and calls all nine tools. It runs `SPE1CASE1.DATA` and a broken copy of it (with `EQLDIMSWRONG`, written to a temp directory), then extracts and plots its output. It also plots `PERMX` on a dry run of the 2D corner-point cross-section `spe10model1/SPE10_MODEL1_CP.DATA` (100×1×20).
 
-[test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
+[test_plugin.py](test_plugin.py) checks the packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all version numbers agree, and that the launcher keeps stdout clean. [test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
 
 ```sh
 OPM_MCP_TEST_SLURM_HOST=pilatusslurm uv run pytest -s test_cluster.py -k slurm
 ```
 
 Not tested: reading cluster output through a mapped local path, which needs a file system shared between this machine and the cluster.
+
+## License
+
+GPL-3.0-or-later, the same as OPM. See [LICENSE](LICENSE).
