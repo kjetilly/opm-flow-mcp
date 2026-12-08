@@ -11,6 +11,7 @@ Python version changes.
     launch.py --install-only   install if needed and exit
     launch.py --reinstall      throw the environment away and install again, then exit
     launch.py --data-dir DIR   where the environment, install.log and the server's logs go
+    launch.py --config FILE    the server's configuration file (instead of $OPM_MCP_CONFIG)
     launch.py --quiet          print only errors
 
 The data directory is --data-dir, else $OPM_MCP_DATA_DIR, else a per-user directory
@@ -185,11 +186,13 @@ def install(data: Path, force: bool = False) -> None:
         say("dependencies installed")
 
 
-def server_environment(data: Path) -> dict[str, str]:
+def server_environment(data: Path, config: str | None = None) -> dict[str, str]:
     env = dict(os.environ)
     for key in ("OPM_MCP_CONFIG", "OPM_FLOW_BINARY"):
         if not is_set(env.get(key)):
             env.pop(key, None)
+    if is_set(config):
+        env["OPM_MCP_CONFIG"] = str(Path(config.strip()).expanduser().resolve())
     env["OPM_MCP_DATA_DIR"] = str(data)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(ROOT), env.get("PYTHONPATH", "")) if p)
     env.pop("PYTHONHOME", None)
@@ -203,6 +206,8 @@ def main() -> None:
     parser.add_argument("--install-only", action="store_true", help="install if needed and exit")
     parser.add_argument("--reinstall", action="store_true", help="install from scratch and exit")
     parser.add_argument("--data-dir", help="directory for the environment and the logs")
+    parser.add_argument("--config", help="the server's configuration file (JSON, see "
+                        "config.example.json); wins over OPM_MCP_CONFIG")
     parser.add_argument("--quiet", action="store_true", help="print only errors")
     saved, sys.stdout = sys.stdout, sys.stderr  # argparse must not write to the MCP channel
     try:
@@ -223,7 +228,7 @@ def main() -> None:
         return
     python = str(venv_python(data / "venv"))
     cmd = [python, "-m", "opm_flow_mcp"]
-    env = server_environment(data)
+    env = server_environment(data, args.config)
     if os.name == "nt":
         raise SystemExit(subprocess.call(cmd, env=env))
     os.execve(python, cmd, env)

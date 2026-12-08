@@ -41,7 +41,8 @@ Configuration (environment variables):
   OPM_MCP_LOG_LEVEL log level, e.g. DEBUG to also log full tool results (default: INFO)
   OPM_PYTHON_PATH   directories holding the opm Python package (os.pathsep separated;
                     default: ../build/opm-common/python relative to the project)
-  OPM_MCP_CONFIG    JSON configuration file with two optional sections (see config.example.json):
+  OPM_MCP_CONFIG    (or --config FILE on the command line, which wins)
+                    JSON configuration file with two optional sections (see config.example.json):
                     "local" {"enabled": true|false, "flow_binary": path} and "cluster" (host,
                     scheduler, queues, path mapping). Default: none = local runs only.
   OPM_MCP_JOB_STORE JSON file in which submitted jobs are remembered across restarts
@@ -50,6 +51,7 @@ Configuration (environment variables):
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import logging
@@ -649,7 +651,24 @@ def apply_config() -> None:
         logger.info("local runs are disabled: tool run_deck removed")
 
 
+def parse_arguments(argv: list[str] | None = None) -> None:
+    """--config FILE on the command line does the same as OPM_MCP_CONFIG, and wins over it."""
+    parser = argparse.ArgumentParser(prog="opm-flow-mcp", description="MCP server (stdio) for "
+                                     "OPM Flow. Everything else is set through environment "
+                                     "variables, see the README.")
+    parser.add_argument("--config", help="configuration file (JSON, see config.example.json); "
+                        "wins over OPM_MCP_CONFIG")
+    saved, sys.stdout = sys.stdout, sys.stderr  # stdout is the MCP channel
+    try:
+        args = parser.parse_args(argv)
+    finally:
+        sys.stdout = saved
+    if args.config and args.config.strip():
+        os.environ["OPM_MCP_CONFIG"] = str(Path(args.config.strip()).expanduser().resolve())
+
+
 def main() -> None:
+    parse_arguments()
     log_file = setup_logging()
     apply_config()
     logger.info("starting opm-flow-mcp %s (pid %d); flow=%s opmi=%s workdir=%s",

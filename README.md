@@ -527,7 +527,7 @@ A first installation with a cold pip cache can take longer than a client waits f
 python3 /path/to/opm-flow-mcp/scripts/launch.py --install-only
 ```
 
-The server is configured through environment variables (see [Configuration](#configuration-environment-variables)); the two you are most likely to set are `OPM_MCP_CONFIG` (the JSON file with the `local` and `cluster` sections) and `OPM_FLOW_BINARY`. If `OPM_MCP_CONFIG` is not set, the server uses `config.json` in the data directory when there is one. Without them, everything runs on this machine with `flow` and `opmi` from `PATH`.
+The server is configured through environment variables (see [Configuration](#configuration-environment-variables)); the two you are most likely to set are `OPM_MCP_CONFIG` (the JSON file with the `local` and `cluster` sections) and `OPM_FLOW_BINARY`. The configuration file can also be given on the command line, `launch.py --config /path/to/config.json` (or `opm-flow-mcp --config ...` without the launcher), which wins over `OPM_MCP_CONFIG`. If neither is given, the server uses `config.json` in the data directory when there is one. Without them, everything runs on this machine with `flow` and `opmi` from `PATH`.
 
 ### Registering the server in a client
 
@@ -540,8 +540,7 @@ Most clients (Claude Desktop, Cursor, Windsurf, Gemini CLI, Cline and others) us
   "mcpServers": {
     "opm-flow": {
       "command": "python3",
-      "args": ["/path/to/opm-flow-mcp/scripts/launch.py"],
-      "env": { "OPM_MCP_CONFIG": "/path/to/config.json" }
+      "args": ["/path/to/opm-flow-mcp/scripts/launch.py", "--config", "/path/to/config.json"]
     }
   }
 }
@@ -552,11 +551,10 @@ VS Code (`.vscode/mcp.json`) uses the same entry under `"servers"` instead of `"
 ```toml
 [mcp_servers.opm-flow]
 command = "python3"
-args = ["/path/to/opm-flow-mcp/scripts/launch.py"]
-env = { OPM_MCP_CONFIG = "/path/to/config.json" }
+args = ["/path/to/opm-flow-mcp/scripts/launch.py", "--config", "/path/to/config.json"]
 ```
 
-Clients with a command line usually have a one-liner, for example `claude mcp add opm-flow -- python3 /path/to/opm-flow-mcp/scripts/launch.py`.
+Clients with a command line usually have a one-liner, for example `claude mcp add opm-flow -- python3 /path/to/opm-flow-mcp/scripts/launch.py --config /path/to/config.json`.
 
 Of these, only Claude Code (`claude mcp add`) has been tested from the client side; the others are the same stdio command, exercised here with the MCP SDK's own client.
 
@@ -578,7 +576,7 @@ The repository root is a plugin in the vendor-neutral [Agent Plugins 1.0.0](http
 
 Both files validate against the published 1.0.0 JSON Schemas. Version 1.0.0 of the specification has no user settings, hooks or install step, which has two consequences:
 
-- **Configuration:** put the configuration file at `config.json` in the plugin's data directory (the launcher's `--data-dir`); the server reads it when `OPM_MCP_CONFIG` is not set. `list_queues` reports which file is in use.
+- **Configuration:** the packaged `mcp.json` cannot carry a path that is yours, so do one of three things: add `"--config", "/path/to/config.json"` to the `args` in the installed copy of `mcp.json` (an update of the plugin may overwrite it); set `OPM_MCP_CONFIG` in the environment the client starts servers with; or put the file at `config.json` in the plugin's data directory (the launcher's `--data-dir`), which the server reads when neither of the other two is given. `list_queues` reports which file is in use.
 - **First start:** the dependencies are installed when the server is first started, which may exceed the client's start-up timeout once. Start the server again afterwards, or run `launch.py --install-only --data-dir <data directory>` by hand first.
 
 ### The output tools and the `opm` package
@@ -619,7 +617,7 @@ claude mcp add opm-flow -- uv run --directory /path/to/opm-flow-mcp opm-flow-mcp
 - `OPM_MCP_DATA_DIR`: default place for the log file and the job store. `scripts/launch.py` sets it to its data directory. Unset: this directory.
 - `OPM_MCP_LOG_LEVEL`: `INFO` by default. Set it to `DEBUG` to also log full tool results and opmi's stderr.
 - `OPM_PYTHON_PATH`: where to find the `opm` Python package, as a list separated by `os.pathsep`. Default: `../build/opm-common/python`.
-- `OPM_MCP_CONFIG`: the configuration file with the `local` and `cluster` sections (see above). Default: none, everything runs on this machine.
+- `OPM_MCP_CONFIG` (or `--config FILE` on the command line, which wins): the configuration file with the `local` and `cluster` sections (see above). Default: none, everything runs on this machine.
 - `OPM_MCP_JOB_STORE`: where submitted jobs are remembered. Default: `opm_flow_mcp_jobs.json` next to the log file.
 
 ## Logging

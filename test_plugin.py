@@ -62,3 +62,27 @@ def test_launcher_keeps_stdout_clean(tmp_path: Path) -> None:
     for args in (["--help"], ["--no-such-option"]):
         r = subprocess.run([sys.executable, launcher, *args], capture_output=True, text=True)
         assert r.stdout == "" and r.stderr, (args, r)
+
+
+def test_config_option(tmp_path: Path, monkeypatch) -> None:
+    """--config names the configuration file, for the launcher and for the server itself, and
+    wins over OPM_MCP_CONFIG."""
+    import importlib.util
+    import os
+
+    spec = importlib.util.spec_from_file_location("launch", HERE / "scripts" / "launch.py")
+    launch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launch)
+    wanted = tmp_path / "mine.json"
+    monkeypatch.setenv("OPM_MCP_CONFIG", "/from/the/environment.json")
+    assert launch.server_environment(tmp_path, str(wanted))["OPM_MCP_CONFIG"] == str(wanted.resolve())
+    assert launch.server_environment(tmp_path)["OPM_MCP_CONFIG"] == "/from/the/environment.json"
+    # an unexpanded placeholder or an empty value counts as not given
+    for unset in ("", "${CONFIG}"):
+        env = launch.server_environment(tmp_path, unset)
+        assert env["OPM_MCP_CONFIG"] == "/from/the/environment.json"
+
+    from opm_flow_mcp import server, settings
+    server.parse_arguments(["--config", str(wanted)])
+    assert os.environ["OPM_MCP_CONFIG"] == str(wanted.resolve())
+    assert settings.config_file() == str(wanted.resolve())
