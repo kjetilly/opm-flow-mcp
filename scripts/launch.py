@@ -7,6 +7,13 @@ requirements-optional.txt) into it with pip, and then runs the server (`python -
 with that environment's Python. The installation is repeated only when a requirements file or the
 Python version changes.
 
+A plugin built by package-for-dist.py already has its packages, in site-packages/ next to
+bundle.json, which says which Python and processor they were built for (and which bundled files,
+such as flow, must be executable). Then nothing is installed:
+the server runs with the bundled packages, either with the Python that runs this script or with
+pythonX.Y from PATH (`py -X.Y` on Windows). Only when neither fits the bundle does the launcher
+fall back to the installation described above, with a warning.
+
     launch.py                  install if needed, then run the MCP server on stdio
     launch.py --install-only   install if needed and exit
     launch.py --reinstall      throw the environment away and install again, then exit
@@ -25,9 +32,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
+import platform
+import shutil
 import subprocess
 import sys
+import sysconfig
 import time
 from pathlib import Path
 
@@ -36,6 +47,15 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIREMENTS = ROOT / "requirements.txt"
 OPTIONAL = ROOT / "requirements-optional.txt"
 LOCK_TIMEOUT_SECONDS = 900.0
+# Written by package-for-dist.py: the packages in BUNDLED_PACKAGES and what they were built for.
+BUNDLE_MANIFEST = ROOT / "bundle.json"
+BUNDLED_PACKAGES = ROOT / "site-packages"
+# Runs the server on the bundled packages. The interpreter starts with -S, so neither its own
+# site-packages nor the user's are on the path; site.addsitedir adds the bundle's (and runs its
+# .pth files). -P keeps the current directory off the path.
+BUNDLE_BOOT = ("import runpy, site, sys; site.addsitedir(sys.argv.pop(1)); "
+               "runpy.run_module('opm_flow_mcp', run_name='__main__', alter_sys=True)")
+MACHINE_ALIASES = {"amd64": "x86_64", "x64": "x86_64", "aarch64": "arm64"}
 
 quiet = False
 
@@ -43,6 +63,10 @@ quiet = False
 def say(message: str) -> None:
     if not quiet:
         print(f"[opm-flow-mcp] {message}", file=sys.stderr, flush=True)
+
+
+def warn(message: str) -> None:
+    print(f"[opm-flow-mcp] WARNING: {message}", file=sys.stderr, flush=True)
 
 
 def fail(message: str) -> "None":
@@ -186,6 +210,101 @@ def install(data: Path, force: bool = False) -> None:
         say("dependencies installed")
 
 
+def fingerprint() -> dict[str, str]:
+    """What compiled packages depend on: the Python version and ABI (EXT_SUFFIX, for example
+    .cpython-313-darwin.so or .cp313-win_amd64.pyd) and the processor."""
+    return {"python": f"{sys.version_info[0]}.{sys.version_info[1]}",
+            "version": sys.version.split()[0],
+            "ext_suffix": sysconfig.get_config_var("EXT_SUFFIX") or "",
+            "platform": sys.platform,
+            "machine": platform.machine(),
+            "executable": sys.executable}
+
+
+def same_machine(a: str, b: str) -> bool:
+    return MACHINE_ALIASES.get(a.lower(), a.lower()) == MACHINE_ALIASES.get(b.lower(), b.lower())
+
+
+def fits(bundle: dict, interpreter: dict) -> bool:
+    return (interpreter.get("ext_suffix") == bundle["ext_suffix"]
+            and same_machine(interpreter.get("machine", ""), bundle["machine"]))
+
+
+def read_bundle() -> dict | None:
+    """The manifest of the bundled packages, or None if this plugin has none."""
+    if not BUNDLE_MANIFEST.is_file() or not BUNDLED_PACKAGES.is_dir():
+        return None
+    try:
+        bundle = json.loads(BUNDLE_MANIFEST.read_text())
+        for key in ("python", "ext_suffix", "machine"):
+            if not isinstance(bundle[key], str):
+                raise TypeError(f"{key} is not a string")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        warn(f"ignoring the bundled packages: {BUNDLE_MANIFEST} is unreadable ({exc})")
+        return None
+    return bundle
+
+
+def restore_executables(bundle: dict) -> None:
+    """Make the bundled executables (flow, see package-for-dist.py --flow) executable again:
+    not every unpacker keeps the mode a zip records."""
+    if os.name == "nt":
+        return
+    for relative in bundle.get("executables", []):
+        path = ROOT / relative
+        try:
+            mode = path.stat().st_mode
+            if not mode & 0o100:
+                path.chmod(mode | (mode & 0o444) >> 2)  # x wherever there is r
+        except OSError as exc:
+            warn(f"cannot make {path} executable: {exc}")
+
+
+def fingerprint_of(command: list[str]) -> dict | None:
+    """The fingerprint of another interpreter (this script run with it), or None if it fails."""
+    try:
+        out = subprocess.run([*command, str(Path(__file__).resolve()), "--fingerprint"],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def bundle_python(bundle: dict) -> str | None:
+    """An interpreter the bundled packages fit: this one, else pythonX.Y from PATH (or the py
+    launcher on Windows)."""
+    if fits(bundle, fingerprint()):
+        return sys.executable
+    version = bundle["python"]
+    candidates = [[f"python{version}"]]
+    if os.name == "nt":
+        candidates.append(["py", f"-{version}"])
+    for command in candidates:
+        found = shutil.which(command[0])
+        if found is None:
+            continue
+        other = fingerprint_of([found, *command[1:]])
+        if other is not None and fits(bundle, other):
+            return other["executable"]
+    return None
+
+
+def mismatch_warning(bundle: dict) -> str:
+    here = fingerprint()
+    return (f"the packages bundled with this plugin were built for Python {bundle['python']} "
+            f"({bundle['ext_suffix']}, {bundle['machine']}), but {sys.executable} is Python "
+            f"{here['version']} ({here['ext_suffix']}, {here['machine']}) and no python"
+            f"{bundle['python']} on PATH fits them. Falling back to installing the dependencies "
+            f"with pip, which needs network access. To use the bundled packages, install Python "
+            f"{bundle['python']}, or build the plugin for this platform with package-for-dist.py.")
+
+
+def run_server(cmd: list[str], env: dict[str, str]) -> None:
+    if os.name == "nt":
+        raise SystemExit(subprocess.call(cmd, env=env))
+    os.execve(cmd[0], cmd, env)
+
+
 def server_environment(data: Path, config: str | None = None) -> dict[str, str]:
     env = dict(os.environ)
     for key in ("OPM_MCP_CONFIG", "OPM_FLOW_BINARY"):
@@ -209,12 +328,31 @@ def main() -> None:
     parser.add_argument("--config", help="the server's configuration file (JSON, see "
                         "config.example.json); wins over OPM_MCP_CONFIG")
     parser.add_argument("--quiet", action="store_true", help="print only errors")
+    # For package-for-dist.py and bundle_python(): print this interpreter's fingerprint (JSON).
+    parser.add_argument("--fingerprint", action="store_true", help=argparse.SUPPRESS)
     saved, sys.stdout = sys.stdout, sys.stderr  # argparse must not write to the MCP channel
     try:
         args = parser.parse_args()
     finally:
         sys.stdout = saved
     quiet = args.quiet
+    if args.fingerprint:
+        print(json.dumps(fingerprint()))
+        return
+    # Before the version check: an older python3 can still hand over to a bundled pythonX.Y.
+    bundle = read_bundle()
+    if bundle is not None:
+        restore_executables(bundle)
+        python = bundle_python(bundle)
+        if python is not None:
+            if args.install_only or args.reinstall:
+                say("the dependencies are bundled with this plugin: nothing to install")
+                return
+            say(f"running the server with the bundled packages and {python}")
+            env = server_environment(data_dir(args.data_dir), args.config)
+            run_server([python, "-S", "-P", "-c", BUNDLE_BOOT, str(BUNDLED_PACKAGES)], env)
+            return
+        warn(mismatch_warning(bundle))
     if sys.version_info < MIN_PYTHON:
         fail(f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required, but {sys.executable} "
              f"is {sys.version.split()[0]}. Start this script with a newer Python.")
@@ -227,11 +365,7 @@ def main() -> None:
     if args.install_only:
         return
     python = str(venv_python(data / "venv"))
-    cmd = [python, "-m", "opm_flow_mcp"]
-    env = server_environment(data, args.config)
-    if os.name == "nt":
-        raise SystemExit(subprocess.call(cmd, env=env))
-    os.execve(python, cmd, env)
+    run_server([python, "-m", "opm_flow_mcp"], server_environment(data, args.config))
 
 
 if __name__ == "__main__":

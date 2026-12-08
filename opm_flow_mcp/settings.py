@@ -71,13 +71,26 @@ def config() -> ServerConfig:
         return _config
 
 
+def plugin_relative(path: str) -> str:
+    """A relative path with a directory part (flow/bin/flow) is taken relative to the plugin
+    root, the directory that holds opm_flow_mcp/ (the project directory in a checkout); a bare
+    name (flow) is left alone, for a lookup on PATH, and so is an absolute path."""
+    if os.sep not in path and (os.altsep or os.sep) not in path:
+        return path
+    expanded = Path(path).expanduser()
+    return str(expanded if expanded.is_absolute() else PROJECT_DIR / expanded)
+
+
 def flow_binary() -> Path:
-    """flow on this machine: local.flow_binary of the configuration file, else OPM_FLOW_BINARY,
-    else the build directory next to this project, else `flow` on PATH."""
+    """flow on this machine: local.flow_binary of the configuration file (relative to the plugin
+    root, see plugin_relative), else OPM_FLOW_BINARY, else the build directory next to this
+    project, else `flow` on PATH."""
     try:
         configured = config().local.flow_binary
     except ConfigError:
         configured = None
+    if configured:
+        configured = plugin_relative(configured)
     return find_binary(configured or os.environ.get("OPM_FLOW_BINARY"), DEFAULT_FLOW, "flow")
 
 

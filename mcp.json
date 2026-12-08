@@ -4,7 +4,7 @@
     "opm-flow": {
       "type": "stdio",
       "command": "python3",
-      "args": ["${PLUGIN_ROOT}/scripts/launch.py", "--data-dir", "${PLUGIN_DATA}"]
+      "args": ["${PLUGIN_ROOT}/scripts/launch.py", "--config", "${PLUGIN_ROOT}/local-config.json","--data-dir", "${PLUGIN_DATA}"]
     }
   }
 }

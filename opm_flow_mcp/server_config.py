@@ -22,6 +22,8 @@ class ServerConfig:
     """The server's configuration file (OPM_MCP_CONFIG), with two optional sections:
 
         "local"    {"enabled": true|false, "flow_binary": "/path/to/flow"}
+                   (a relative flow_binary such as "flow/bin/flow" is relative to the plugin
+                   root, the directory that holds opm_flow_mcp/)
         "cluster"  host, scheduler, queues, path map (see ClusterConfig)
 
     Without a file, local runs are enabled and no cluster is configured.

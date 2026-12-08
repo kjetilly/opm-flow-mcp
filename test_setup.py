@@ -115,3 +115,20 @@ async def tools_without_opm(log_file: Path) -> None:
 
 def test_output_tools_are_withdrawn_without_opm(tmp_path: Path) -> None:
     asyncio.run(tools_without_opm(tmp_path / "server.log"))
+
+
+def test_relative_flow_binary_is_relative_to_the_plugin_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """local.flow_binary = flow/bin/flow (as package-for-dist.py --flow writes it) means flow in
+    the plugin, wherever the server is started from; a bare name is looked up on PATH."""
+    from opm_flow_mcp import settings
+    from opm_flow_mcp.server_config import LocalConfig, ServerConfig
+
+    root = settings.PROJECT_DIR
+    assert settings.plugin_relative("flow/bin/flow") == str(root / "flow" / "bin" / "flow")
+    assert settings.plugin_relative("flow") == "flow"
+    absolute = str(Path(os.sep, "opt", "opm", "bin", "flow"))
+    assert settings.plugin_relative(absolute) == absolute
+
+    monkeypatch.chdir(Path(os.sep))
+    monkeypatch.setattr(settings, "_config", ServerConfig(local=LocalConfig(flow_binary="flow/bin/flow")))
+    assert settings.flow_binary() == (root / "flow" / "bin" / "flow").resolve()

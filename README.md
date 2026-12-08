@@ -309,7 +309,7 @@ Point `OPM_MCP_CONFIG` at a JSON file; see [config.example.json](config.example.
 | Key | Meaning |
 |---|---|
 | `enabled` | `true` by default. With `false` only cluster runs are possible: the `run_deck` tool is not offered at all, and `flow_options` describes the cluster's flow. Needs a `cluster` section. |
-| `flow_binary` | Path of flow on this machine. Takes precedence over `OPM_FLOW_BINARY`. |
+| `flow_binary` | Path of flow on this machine. Takes precedence over `OPM_FLOW_BINARY`. A relative path with a directory part, such as `flow/bin/flow`, is relative to the plugin root (the directory that holds `opm_flow_mcp/`; that is how a [bundled flow](#redistributable-zip-with-the-packages-installed) is found); a bare name such as `flow` is looked up on `PATH`. |
 
 What the three combinations mean:
 
@@ -577,7 +577,29 @@ The repository root is a plugin in the vendor-neutral [Agent Plugins 1.0.0](http
 Both files validate against the published 1.0.0 JSON Schemas. Version 1.0.0 of the specification has no user settings, hooks or install step, which has two consequences:
 
 - **Configuration:** the packaged `mcp.json` cannot carry a path that is yours, so do one of three things: add `"--config", "/path/to/config.json"` to the `args` in the installed copy of `mcp.json` (an update of the plugin may overwrite it); set `OPM_MCP_CONFIG` in the environment the client starts servers with; or put the file at `config.json` in the plugin's data directory (the launcher's `--data-dir`), which the server reads when neither of the other two is given. `list_queues` reports which file is in use.
-- **First start:** the dependencies are installed when the server is first started, which may exceed the client's start-up timeout once. Start the server again afterwards, or run `launch.py --install-only --data-dir <data directory>` by hand first.
+- **First start:** the dependencies are installed when the server is first started, which may exceed the client's start-up timeout once. Start the server again afterwards, or run `launch.py --install-only --data-dir <data directory>` by hand first. A bundled plugin (next section) avoids this.
+
+### Redistributable zip with the packages installed
+
+[package-for-dist.py](package-for-dist.py) builds a zip of the plugin that a client such as Claude or Codex can install as it is. Its Python packages are already installed, so the first start does not need pip, network access, or the time either takes. You give it the `mcp.json` and the configuration file to ship:
+
+```bash
+python3.13 package-for-dist.py mcp.json local-config.json
+```
+
+The zip goes to `dist/opm-flow-mcp-<version>-py<X.Y>-<os>-<machine>.zip` (or `-o FILE`). Its top level is the plugin root: `plugin.json`, the given `mcp.json`, the configuration file under its own name, `scripts/launch.py`, `opm_flow_mcp/`, and `site-packages/` with everything from `requirements.txt` and, where pip finds a wheel, `requirements-optional.txt`. `bundle.json` records what `site-packages/` was built for and the version of every package. `mcp.json` must pass the configuration file to the launcher as `${PLUGIN_ROOT}/<its name>`, for example `"--config", "${PLUGIN_ROOT}/local-config.json"`. The script refuses an `mcp.json` that does not, or that refers to any other `${PLUGIN_ROOT}/...` file the plugin does not have.
+
+Compiled packages (numpy, matplotlib, pydantic-core, opm and others) only work with the Python version and platform they were built for. The script builds for the Python that runs it, or for `--python PYTHON`, so build one zip per operating system, processor and Python version you hand out. At start-up the launcher uses the bundled packages with the Python that runs it if they fit. Otherwise it looks for `pythonX.Y` on `PATH` (`py -X.Y` on Windows), so a `python3` of another version still works when the right one is installed. Only when neither fits does it warn and fall back to installing with pip, as without a bundle. The server then runs with `python -S`, on the bundled packages only, unaffected by whatever else that Python has installed.
+
+`--flow DIR` bundles flow as well. The folder is copied into the plugin as `flow/`, with symbolic links copied as the files they point to, because not every unpacker restores links from a zip. The flow executable must be in it as `bin/flow`, as `flow`, or as the only file called `flow` somewhere below. In the bundled copy of the configuration file, `local.flow_binary` is set to that executable relative to the plugin root, for example `flow/bin/flow`, which the server resolves against the folder that holds `opm_flow_mcp/`. The rest of the configuration is unchanged; the cluster's `flow_binary` is the cluster's own flow and stays as it is. The launcher makes the bundled executables executable again if the unpacker dropped their mode.
+
+```bash
+python3.13 package-for-dist.py mcp.json local-config.json --flow /path/to/opm-install
+```
+
+flow is as platform-specific as the Python packages, and it needs its shared libraries. The folder must therefore hold everything flow needs that is not on every machine that uses the plugin. The script lists the libraries flow loads from outside the folder and the operating system's own directories (`otool -L` on macOS, `ldd` on Linux), since those must exist at the same place on every such machine. A build tree usually links to many, such as Homebrew's boost, suite-sparse and MPI on macOS; an installation made relocatable (RPATH `$ORIGIN` or `@loader_path`) links to none. The smoke test also checks that the server uses the bundled flow, by asking it for flow's options, and reports whether flow runs on the build machine.
+
+The script installs the packages into a scratch virtual environment, which needs network access for pip. It copies them into the plugin without pip itself and precompiles them (hash-checked `.pyc`, so nothing is written into the installed plugin at run time). Before it writes the zip, it starts the server from the staged plugin with the `mcp.json` entry and checks that the server answers and that the configuration file loads; `--no-check` skips this. The summary lists the bundled packages and warns when the output tools would be missing. On macOS, `brew install cjson fmt` is still needed on every Mac that uses the plugin, for the reason in the next section.
 
 ### The output tools and the `opm` package
 
@@ -664,7 +686,7 @@ Each step ends as PASS, FAIL (with the tool's full error text) or SKIP with the 
 
 ### Unit and end-to-end tests
 
-[test_setup.py](test_setup.py) checks how the server adapts to what is installed: validation with a dry run of flow when opmi is missing, and no output tools without the `opm` package (flow is a stand-in script there). [test_plugin.py](test_plugin.py) checks the packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all version numbers agree, and that the launcher keeps stdout clean. [test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
+[test_setup.py](test_setup.py) checks how the server adapts to what is installed: validation with a dry run of flow when opmi is missing, and no output tools without the `opm` package (flow is a stand-in script there). [test_plugin.py](test_plugin.py) checks the packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all version numbers agree, that the launcher keeps stdout clean, that it runs a bundled plugin without installing anything (and restores the mode of bundled executables), and that `package-for-dist.py` checks the `mcp.json` it is given and bundles a flow folder with the configuration pointed at it. [test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
 
 ```sh
 OPM_MCP_TEST_SLURM_HOST=pilatusslurm uv run pytest -s test_cluster.py -k slurm

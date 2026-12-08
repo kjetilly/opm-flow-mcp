@@ -31,7 +31,7 @@ stdout is reserved for protocol messages.
 
 Configuration (environment variables):
   OPM_FLOW_BINARY   path to the flow executable (local.flow_binary in the configuration file
-                    takes precedence)
+                    takes precedence; a relative one there is relative to the plugin root)
                     (default: ../build/opm-simulators/bin/flow relative to this file)
   OPM_OPMI_BINARY   path to the opmi executable used by validate_deck
                     (default: ../build/opm-common/bin/opmi relative to this file)

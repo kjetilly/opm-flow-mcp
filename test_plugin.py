@@ -86,3 +86,180 @@ def test_config_option(tmp_path: Path, monkeypatch) -> None:
     server.parse_arguments(["--config", str(wanted)])
     assert os.environ["OPM_MCP_CONFIG"] == str(wanted.resolve())
     assert settings.config_file() == str(wanted.resolve())
+
+
+def load_module(name: str, path: Path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_launcher_fingerprint() -> None:
+    r = subprocess.run([sys.executable, str(HERE / "scripts" / "launch.py"), "--fingerprint"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    fingerprint = json.loads(r.stdout)
+    assert fingerprint["python"] == f"{sys.version_info[0]}.{sys.version_info[1]}"
+    assert fingerprint["ext_suffix"] and fingerprint["machine"] and fingerprint["executable"]
+
+
+def test_launcher_picks_an_interpreter_for_the_bundle(tmp_path: Path, monkeypatch) -> None:
+    """The bundled packages run with this Python if they fit it, else with pythonX.Y from PATH,
+    else not at all (and the launcher falls back to installing)."""
+    import os
+
+    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    real = launch.fingerprint()
+    assert launch.bundle_python(dict(real)) == sys.executable
+    assert launch.same_machine("AMD64", "x86_64") and launch.same_machine("aarch64", "arm64")
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    foreign = {"python": "3.99", "ext_suffix": ".cpython-399-nowhere.so", "machine": "z80"}
+    assert launch.bundle_python(foreign) is None
+    assert "Python 3.99" in launch.mismatch_warning(foreign)
+
+    if os.name != "nt":  # pythonX.Y from PATH, when this interpreter does not fit
+        shim = tmp_path / f"python{real['python']}"
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        shim.chmod(0o755)
+        monkeypatch.setattr(launch, "fingerprint", lambda: {**real, "ext_suffix": ".other.so"})
+        assert launch.bundle_python(dict(real)) == real["executable"]
+
+
+async def list_tools_through_launcher(root: Path, data: Path) -> set[str]:
+    from mcp import Client, StdioServerParameters
+
+    params = StdioServerParameters(command=sys.executable, cwd=str(data),
+                                   args=[str(root / "scripts" / "launch.py"), "--data-dir", str(data)])
+    async with Client(params) as client:
+        return {t.name for t in (await client.list_tools()).tools}
+
+
+def test_launcher_runs_a_bundle(tmp_path: Path) -> None:
+    """A plugin with bundle.json runs the server on its site-packages/ and installs nothing. The
+    bundle here borrows the site-packages of the Python that runs the tests."""
+    import asyncio
+    import shutil
+    import sysconfig
+
+    import pytest
+
+    root = tmp_path / "plugin"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(HERE / "scripts" / "launch.py", root / "scripts")
+    for name in ("requirements.txt", "requirements-optional.txt"):
+        shutil.copy(HERE / name, root)
+    shutil.copytree(HERE / "opm_flow_mcp", root / "opm_flow_mcp",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    try:
+        (root / "site-packages").symlink_to(sysconfig.get_path("purelib"), target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot make a symbolic link here: {exc}")
+    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    (root / "bundle.json").write_text(json.dumps(launch.fingerprint()))
+    data = tmp_path / "data"
+    data.mkdir()
+
+    tools = asyncio.run(list_tools_through_launcher(root, data))
+    assert {"validate_deck", "run_deck", "submit_job"} <= tools
+    assert not (data / "venv").exists()  # nothing was installed
+
+    r = subprocess.run([sys.executable, str(root / "scripts" / "launch.py"), "--install-only",
+                        "--data-dir", str(data)], capture_output=True, text=True)
+    assert r.returncode == 0 and "bundled" in r.stderr and not (data / "venv").exists()
+
+
+def test_package_for_dist_checks_mcp_json(tmp_path: Path) -> None:
+    """package-for-dist.py refuses an mcp.json that refers to files the plugin does not have, or
+    that never passes the bundled configuration file to the server."""
+    import pytest
+
+    dist = load_module("package_for_dist", HERE / "package-for-dist.py")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "launch.py").write_text("")
+    (tmp_path / "site.json").write_text("{}")
+
+    def server(*args: str) -> dict:
+        return {"opm-flow": {"type": "stdio", "command": "python3",
+                             "args": ["${PLUGIN_ROOT}/scripts/launch.py", *args,
+                                      "--data-dir", "${PLUGIN_DATA}"]}}
+
+    dist.check_references(server("--config", "${PLUGIN_ROOT}/site.json"), tmp_path, "site.json")
+    dist.check_references(server("--config=${PLUGIN_ROOT}/site.json"), tmp_path, "site.json")
+    with pytest.raises(dist.BuildError, match="local-config.json, which is not part"):
+        dist.check_references(server("--config", "${PLUGIN_ROOT}/local-config.json"), tmp_path,
+                              "site.json")
+    with pytest.raises(dist.BuildError, match="never passes the configuration file"):
+        dist.check_references(server(), tmp_path, "site.json")
+
+
+def test_package_for_dist_bundles_flow(tmp_path: Path) -> None:
+    """--flow DIR: the folder is copied to flow/ (links as files), flow is found in it, and
+    local.flow_binary is pointed at it, relative to the plugin root."""
+    import os
+
+    import pytest
+
+    dist = load_module("package_for_dist", HERE / "package-for-dist.py")
+    folder = tmp_path / "install"
+    (folder / "bin").mkdir(parents=True)
+    (folder / "lib").mkdir()
+    (folder / "lib" / "libopm.so.1").write_text("library")
+    real = tmp_path / "elsewhere-flow"
+    real.write_text("#!/bin/sh\n")
+    real.chmod(0o755)
+    try:
+        (folder / "bin" / "flow").symlink_to(real)
+        (folder / "lib" / "libopm.so").symlink_to("libopm.so.1")
+        (folder / "lib" / "broken.so").symlink_to("nowhere")
+    except OSError as exc:
+        pytest.skip(f"cannot make a symbolic link here: {exc}")
+    stage = tmp_path / "plugin"
+    stage.mkdir()
+
+    flow, executables = dist.stage_flow(folder, stage)
+    assert flow == "flow/bin/flow"
+    copied = stage / "flow" / "bin" / "flow"
+    assert copied.is_file() and not copied.is_symlink() and copied.read_text() == "#!/bin/sh\n"
+    assert (stage / "flow" / "lib" / "libopm.so").read_text() == "library"
+    assert not (stage / "flow" / "lib" / "broken.so").exists()
+    if os.name != "nt":
+        assert executables == ["flow/bin/flow"]
+
+    config = {"local": {"enabled": True, "flow_binary": "/usr/bin/flow"}, "cluster": {"flow_binary": "flow"}}
+    assert dist.bundle_config(config, flow) == "/usr/bin/flow"
+    assert config == {"local": {"enabled": True, "flow_binary": "flow/bin/flow"}, "cluster": {"flow_binary": "flow"}}
+    config = {}
+    assert dist.bundle_config(config, flow) is None and config == {"local": {"flow_binary": "flow/bin/flow"}}
+
+    (folder / "bin" / "flow").unlink()
+    (folder / "flow").write_text("")
+    assert dist.find_flow(folder) == folder / "flow"
+    (folder / "flow").unlink()
+    with pytest.raises(dist.BuildError, match="no flow executable"):
+        dist.find_flow(folder)
+    for sub in ("a", "b"):
+        (folder / sub).mkdir()
+        (folder / sub / "flow").write_text("")
+    with pytest.raises(dist.BuildError, match="several flow executables"):
+        dist.find_flow(folder)
+
+
+def test_launcher_restores_executables(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    import pytest
+
+    if os.name == "nt":
+        pytest.skip("no executable bits on Windows")
+    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    monkeypatch.setattr(launch, "ROOT", tmp_path)
+    flow = tmp_path / "flow" / "bin" / "flow"
+    flow.parent.mkdir(parents=True)
+    flow.write_text("#!/bin/sh\n")
+    flow.chmod(0o644)  # as an unpacker that ignores the recorded mode leaves it
+    launch.restore_executables({"executables": ["flow/bin/flow", "flow/bin/gone"]})
+    assert flow.stat().st_mode & 0o777 == 0o755
