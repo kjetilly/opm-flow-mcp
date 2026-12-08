@@ -145,6 +145,8 @@ class Cluster:
         """Submit one deck and register the job. Returns the job configuration, including job_id."""
         q = self.queue(queue)
         self._check_request(q, cores, wall_time_minutes)
+        deck_path = (deck_path or "").strip()
+        output_dir = (output_dir or "").strip() or None
         if not deck_path:
             raise JobError("deck_path is required")
 

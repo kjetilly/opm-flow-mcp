@@ -22,7 +22,7 @@ import json
 import os
 import shlex
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from typing import Literal
 
@@ -712,3 +712,27 @@ def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
     assert plain.runner.wrap(["bqueues"])[-1] == "bqueues"
     error = plain.list_queues()["scheduler_query_error"]
     assert error["return_code"] == 127 and "login_shell" in error["explanation"], error
+
+
+def test_command_input_keeps_unix_line_endings() -> None:
+    """A job script goes to bsub/sbatch on stdin and must arrive with "\\n" line endings, also
+    from Windows, where text-mode pipes turn them into "\\r\\n" ("/bin/bash^M: bad interpreter")."""
+    script = "#!/bin/bash\necho æøå\nexit 0\n"
+    echo = [sys.executable, "-c", "import sys; sys.stdout.write(repr(sys.stdin.buffer.read()))"]
+    assert LocalRunner()(echo, input=script).stdout == repr(script.encode("utf-8"))
+    # Output with Windows line endings is normalized, so parsing does not depend on the platform.
+    crlf = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'a\\r\\nb\\r\\n')"]
+    assert LocalRunner()(crlf).stdout == "a\nb\n"
+
+
+def test_config_paths_are_stripped() -> None:
+    """A blank typed around a path in the configuration must not end up in every job path."""
+    config = ClusterConfig.from_dict(
+        {"scheduler": "lsf", "hostname": "cluster", "queues": [{"name": "q", "cores_per_node": 4}],
+         "work_dir": " /reservoir/runs ", "flow_binary": " /apps/flow ",
+         "path_map": [{"local": " H:", "remote": " /reservoir "}]}, "test")
+    assert config.work_dir == "/reservoir/runs" and config.flow_binary == "/apps/flow"
+    cluster = Cluster(config)
+    assert cluster._default_output_dir(PurePosixPath("/reservoir/a/CASE.DATA")).startswith("/reservoir/runs/CASE_job_")
+    assert cluster.to_remote("H:\\a\\CASE.DATA", "deck file") == "/reservoir/a/CASE.DATA"
+    assert cluster.to_local("/reservoir/runs/x") == "H:\\runs\\x"

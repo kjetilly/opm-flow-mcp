@@ -29,7 +29,8 @@ Settings (environment variables, all optional):
 
 Each step is reported as PASS, FAIL or SKIP with the reason; a step is skipped when the setup
 makes it impossible (for example run_deck when local runs are disabled, or the output tools when
-the output files of the cluster are not visible from this machine). The full error text of a
+the output files of the cluster are not visible from this machine, or when opmi or the opm
+Python package is not installed here). The full error text of a
 failing tool is printed. The exit code is 1 if any step failed.
 """
 
@@ -49,6 +50,13 @@ DEFAULT_DECK = HERE.parent / "opm-data" / "spe1" / "SPE1CASE1.DATA"
 ALL_TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "output_inventory",
              "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary", "list_queues",
              "submit_job", "submit_ensemble", "job_status", "list_job_output_files", "flow_options"}
+
+
+# Errors that mean an optional part is not installed here, not that the deployment is broken.
+NOT_INSTALLED = {
+    "opmi executable not found": "opmi (deck validation)",
+    "Could not import the opm-common Python bindings": "the opm Python package (output tools)",
+}
 
 
 class Skip(Exception):
@@ -84,6 +92,9 @@ class Deployment:
         result = await self.client.call_tool(name, arguments)
         text = "\n".join(c.text for c in result.content if getattr(c, "type", "") == "text")
         if result.is_error:
+            for marker, what in NOT_INSTALLED.items():
+                if marker in text:
+                    raise Skip(f"{what} is not installed on this machine. The tool said: {text}")
             raise ToolFailed(f"{name}({arguments}) failed:\n{text}")
         data = result.structured_content
         if isinstance(data, dict) and set(data) == {"result"}:

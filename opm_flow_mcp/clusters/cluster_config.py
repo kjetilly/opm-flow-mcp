@@ -153,8 +153,10 @@ class _Parser:
                                source=self.source)
         for key in ("flow_binary", "python", "ssh_command", "shell_init", "work_dir"):
             if data.get(key) is not None:
-                self.expect(isinstance(data[key], str) and data[key] != "", f"{key!r} must be a non-empty string")
-                setattr(config, key, data[key])
+                self.expect(isinstance(data[key], str) and data[key].strip() != "",
+                            f"{key!r} must be a non-empty string")
+                # A stray blank around a path (" /reservoir/runs") would become part of every path.
+                setattr(config, key, data[key].strip())
         for key in ("mpi_command", "ssh_options", "setup_commands"):
             if data.get(key) is not None:
                 setattr(config, key, self.str_list(data[key], key))
@@ -173,8 +175,8 @@ class _Parser:
             self.expect(isinstance(m, dict) and set(m) == {"local", "remote"}
                         and all(isinstance(v, str) and v != "" for v in m.values()),
                         f"path_map[{i}] must be an object with non-empty string keys 'local' and 'remote', got {m!r}")
-            self.expect(m["remote"].startswith("/"),
+            self.expect(m["remote"].strip().startswith("/"),
                         f"path_map[{i}].remote must be an absolute path, got {m['remote']!r}")
-            mappings.append(PathMapping(m["local"], m["remote"]))
+            mappings.append(PathMapping(m["local"].strip(), m["remote"].strip()))
         config.path_map = PathMap(mappings)
         return config

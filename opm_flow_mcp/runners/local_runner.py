@@ -11,9 +11,11 @@ logger = logging.getLogger("opm_flow_mcp.runners")
 
 
 def _text(value: object) -> str:
+    """Captured output as text, with Windows line endings turned into "\\n"."""
     if value is None:
         return ""
-    return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+    text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+    return text.replace("\r\n", "\n")
 
 
 class LocalRunner:
@@ -36,11 +38,14 @@ class LocalRunner:
         timeout = self.default_timeout if timeout is None else timeout
         logger.debug("run: %s", shlex.join(cmd))
         try:
-            result = subprocess.run(
-                cmd, input=input, stdin=subprocess.DEVNULL if input is None else None,
+            # Bytes, not text mode: in text mode Python on Windows writes every "\n" of `input` as
+            # "\r\n", and a job script that arrives on the cluster as "#!/bin/bash\r" cannot run.
+            raw = subprocess.run(
+                cmd, input=None if input is None else input.encode("utf-8"),
+                stdin=subprocess.DEVNULL if input is None else None,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=False,
-                text=True, encoding="utf-8", errors="replace",
             )
+            result = subprocess.CompletedProcess(raw.args, raw.returncode, _text(raw.stdout), _text(raw.stderr))
         except FileNotFoundError as exc:
             raise CommandError(
                 f"Could not {what}: the executable {cmd[0]!r} was not found on this machine. "
