@@ -113,6 +113,8 @@ including runs started by hand, from a script or on CI.
 ## Reading the output files
 
 The output tools read flow's binary output with `opm.io.ecl` from the opm-common Python bindings.
+(numpy, matplotlib and `opm` are optional packages, the `results` extra; without them the server
+does not offer the output tools.)
 Grid geometry is computed from `COORD`/`ZCORN` with numpy, and plots are drawn with matplotlib's
 object API (no pyplot state, so the tools are thread-safe).
 

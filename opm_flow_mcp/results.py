@@ -9,6 +9,10 @@ are drawn with matplotlib's object API (no pyplot state, so tools are thread-saf
 All functions take an `arguments` dict, return JSON-serialisable dicts and raise
 ToolError on bad input, matching the tool implementations in opm_flow_mcp.py.
 
+numpy, matplotlib and opm are optional packages (the `results` extra): this module can be
+imported without them, and the server offers the output tools only when all three are there
+(see require_packages).
+
 Configuration (environment variables):
   OPM_PYTHON_PATH   directories holding the `opm` package, separated by os.pathsep
                     (default: ../build/opm-common/python relative to this file)
@@ -19,6 +23,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import fnmatch
+import importlib.util
 import io
 import json
 import math
@@ -27,8 +32,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from mcp.server.mcpserver.exceptions import ToolError
+
+try:
+    import numpy as np
+except ImportError:  # optional: installed with opm and matplotlib (the `results` extra)
+    np = None
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_OPM_PYTHON = HERE.parent.parent / "build" / "opm-common" / "python"
@@ -48,6 +57,10 @@ def opm_ecl():
     global _ecl
     if _ecl is not None:
         return _ecl
+    if np is None:
+        raise ToolError(
+            f"numpy is not installed in this server's Python ({sys.executable}). The output tools "
+            f"need opm, numpy and matplotlib: `pip install opm numpy matplotlib`.")
     paths = os.environ.get("OPM_PYTHON_PATH") or str(DEFAULT_OPM_PYTHON)
     added = []
     for p in reversed([p for p in paths.split(os.pathsep) if p]):
@@ -76,6 +89,20 @@ def opm_ecl():
             ) from exc
     _ecl = ecl
     return ecl
+
+
+def require_packages() -> None:
+    """Raise ToolError unless the optional packages of the output tools (opm, numpy and
+    matplotlib) can be imported. matplotlib is only looked up, not imported (it is slow)."""
+    opm_ecl()
+    try:
+        found = importlib.util.find_spec("matplotlib") is not None
+    except ImportError:
+        found = False
+    if not found:
+        raise ToolError(
+            f"matplotlib is not installed in this server's Python ({sys.executable}). The output "
+            f"tools need opm, numpy and matplotlib: `pip install opm numpy matplotlib`.")
 
 
 # ---------------------------------------------------------------------------
@@ -673,7 +700,11 @@ def tool_extract_cell_data(arguments: dict[str, Any], runs: dict[str, Any]) -> d
 
 
 def _figure(width: float, height: float):
-    import matplotlib  # noqa: PLC0415
+    try:
+        import matplotlib  # noqa: PLC0415
+    except ImportError as exc:
+        raise ToolError(f"matplotlib is not installed in this server's Python ({sys.executable}), "
+                        f"so plots cannot be drawn: `pip install matplotlib`.") from exc
     matplotlib.use("Agg", force=False)
     from matplotlib.figure import Figure  # noqa: PLC0415
     return Figure(figsize=(width, height), dpi=110, layout="constrained")

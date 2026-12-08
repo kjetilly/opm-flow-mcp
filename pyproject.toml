@@ -5,14 +5,17 @@ version = "1.0.0"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 dependencies = [
-    "matplotlib>=3.11.2",
     "mcp>=2.3",
-    "numpy>=2.5.4",
 ]
 
 [project.optional-dependencies]
-# opm.io.ecl, needed by the output tools unless OPM_PYTHON_PATH points at a build tree.
-results = ["opm>=2025.10"]
+# The output tools (output_inventory, extract_*, plot_*): opm.io.ecl reads the result files
+# (OPM_PYTHON_PATH can point at a build tree instead), numpy and matplotlib compute and plot.
+results = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.4",
+    "opm>=2025.10",
+]
 
 [dependency-groups]
 dev = [

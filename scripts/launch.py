@@ -2,7 +2,7 @@
 """Launcher for the OPM Flow MCP server (standard library only). Any MCP client can use it as
 the stdio command:  python3 /path/to/opm-flow-mcp/scripts/launch.py
 
-Creates a virtual environment, installs requirements.txt (and, as far as possible,
+Creates a virtual environment, installs requirements.txt (and, if all of it can be installed,
 requirements-optional.txt) into it with pip, and then runs the server (`python -m opm_flow_mcp`)
 with that environment's Python. The installation is repeated only when a requirements file or the
 Python version changes.
@@ -174,6 +174,7 @@ def run_logged(cmd: list[str], log: Path, what: str, check: bool = True) -> int:
 
 
 def optional_requirements() -> list[str]:
+    """The lines of requirements-optional.txt, which are installed together or not at all."""
     lines = (line.split("#", 1)[0].strip() for line in OPTIONAL.read_text().splitlines())
     return [line for line in lines if line]
 
@@ -196,13 +197,16 @@ def install(data: Path, force: bool = False) -> None:
                     "--upgrade", "pip"], log, "Upgrading pip")
         run_logged([python, "-m", "pip", "install", "--disable-pip-version-check",
                     "-r", str(REQUIREMENTS)], log, "pip install -r requirements.txt")
-        for requirement in optional_requirements():
+        optional = optional_requirements()
+        if optional:
+            # One pip command: pip installs nothing unless it can install all of them.
             rc = run_logged([python, "-m", "pip", "install", "--disable-pip-version-check",
-                             requirement], log, f"pip install {requirement}", check=False)
+                             *optional], log, f"pip install {' '.join(optional)}", check=False)
             if rc != 0:
-                message = (f"WARNING: optional package {requirement!r} could not be installed for "
-                           f"Python {sys.version.split()[0]} (pip exit code {rc}); the tools that "
-                           f"need it will report an error. Details: {log}")
+                message = (f"WARNING: the optional packages {', '.join(optional)} could not be "
+                           f"installed for Python {sys.version.split()[0]} (pip exit code {rc}), "
+                           f"so none of them is; the server will not offer the output tools that "
+                           f"need them. Details: {log}")
                 with log.open("a") as out:
                     out.write(message + "\n")
                 say(message)

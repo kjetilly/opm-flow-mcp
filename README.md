@@ -118,11 +118,13 @@ The launcher installs again by itself when a requirements file or the Python ver
 
 ### The output tools need the `opm` package
 
-`output_inventory`, `extract_*` and `plot_*` read the result files with the `opm` Python package,
-which the launcher tries to install. If it cannot (PyPI has no `opm` wheel for every Python
+`output_inventory`, `extract_*` and `plot_*` read the result files with the `opm` Python package
+and use numpy and matplotlib. The launcher tries to install the three together, and installs none
+of them if it cannot install all. If it cannot (PyPI has no `opm` wheel for every Python
 version; 3.12 works, 3.15 had none at the time of writing), the server leaves these five tools
 out and tells the model why; everything else works. Start the launcher once with a Python that
-has a wheel and `--reinstall`, or point `OPM_PYTHON_PATH` at an opm-common build tree. On macOS
+has a wheel and `--reinstall`, or point `OPM_PYTHON_PATH` at an opm-common build tree (and install numpy and matplotlib into the
+server's environment yourself). On macOS
 the wheel also needs `brew install cjson fmt`.
 
 ### Other ways to install

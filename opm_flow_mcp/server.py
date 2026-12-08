@@ -25,7 +25,8 @@ local processes (packages clusters/ and runners/):
   list_job_output_files - files in the output directory of a job
 
 The output-file tools (results.py) read EGRID/INIT/UNRST/SMSPEC with the opm-common
-Python bindings built in ../build/opm-common/python (-DOPM_ENABLE_PYTHON=ON).
+Python bindings built in ../build/opm-common/python (-DOPM_ENABLE_PYTHON=ON), and use numpy
+and matplotlib. These packages are optional: without them the output tools are not offered.
 
 Every tool call is logged (arguments, outcome, duration) with the standard logging
 module to a rotating log file, together with flow/opmi process starts and exits.
@@ -667,19 +668,20 @@ OUTPUT_TOOLS = ("output_inventory", "extract_summary", "extract_cell_data", "plo
 
 
 def withdraw_output_tools() -> str:
-    """The output tools read the result files with the opm Python package (opm.io.ecl). Without
-    it they are not offered at all, instead of failing on every call. Returns the sentence to add
-    to the instructions ("" when the package is there)."""
+    """The output tools read the result files with the opm Python package (opm.io.ecl), and
+    compute and plot with numpy and matplotlib. All three are optional; without them the tools
+    are not offered at all, instead of failing on every call. Returns the sentence to add to the
+    instructions ("" when the packages are there)."""
     try:
-        results.opm_ecl()
+        results.require_packages()
     except ToolError as exc:
         for name in OUTPUT_TOOLS:
             mcp.remove_tool(name)
         logger.warning("output tools %s removed: %s", list(OUTPUT_TOOLS), exc)
         print(f"[opm-flow-mcp] output tools not available: {exc}", file=sys.stderr, flush=True)
         return (" THE OUTPUT TOOLS ARE NOT AVAILABLE in this installation (" + ", ".join(OUTPUT_TOOLS)
-                + "): the opm Python package (opm.io.ecl), which reads the result files, is not installed "
-                "in the server's Python environment. Simulations can still be validated, run and monitored.")
+                + "): they need the opm Python package (opm.io.ecl), which reads the result files, with numpy "
+                "and matplotlib, and these are not all installed in the server's Python environment. Simulations can still be validated, run and monitored.")
     return ""
 
 

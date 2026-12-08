@@ -16,7 +16,9 @@ By default the server expects to sit next to an OPM build: flow in
 The output tools need the opm-common Python bindings (`opm.io.ecl`) in
 `build/opm-common/python`, compiled for the **same Python as this venv** (3.12 or newer; the
 example uses 3.13). If that import fails, the server falls back to an installed `opm` package
-(`uv sync --extra results`, or `pip install opm`):
+(`uv sync --extra results`, or `pip install opm`). numpy and matplotlib are needed too and are
+not installed by default: the `results` extra has them, with a build tree install them yourself
+(`uv pip install numpy matplotlib`):
 
 ```sh
 cd build

@@ -1,4 +1,8 @@
-# Installed by scripts/launch.py after requirements.txt, one line at a time; a package that
-# cannot be installed (no wheel for this Python or platform) is skipped with a warning.
-# opm.io.ecl for the output tools (output_inventory, extract_*, plot_*).
+# The packages behind the output tools (output_inventory, extract_*, plot_*): opm.io.ecl reads the
+# result files, numpy and matplotlib compute and plot. scripts/launch.py installs them after
+# requirements.txt in one pip command, so all of them or none: if one cannot be installed (no
+# opm wheel for this Python or platform), none is, and the server leaves the output tools out.
+# Keep in sync with the `results` extra of pyproject.toml.
 opm>=2025.10
+numpy>=2.5.4
+matplotlib>=3.11.2

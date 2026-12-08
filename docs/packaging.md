@@ -12,9 +12,10 @@ or newer that has the `venv` module. It:
 1. creates a virtual environment in a data directory,
 2. runs `pip install -r requirements.txt` in it
    ([requirements.txt](https://github.com/kjetilly/opm-flow-mcp/blob/main/requirements.txt):
-   `mcp`, `numpy`, `matplotlib`), then tries each line of
+   `mcp`), then tries
    [requirements-optional.txt](https://github.com/kjetilly/opm-flow-mcp/blob/main/requirements-optional.txt)
-   (`opm`, for the output tools) and only warns if one cannot be installed,
+   (`opm`, `numpy` and `matplotlib`, for the output tools) in one pip command, so all of it or
+   nothing is installed, and only warns if that fails,
 3. starts `python -m opm_flow_mcp` with that environment, with `OPM_MCP_DATA_DIR` set to the data
    directory.
 
@@ -108,7 +109,8 @@ by asking it for flow's options, and reports whether flow runs on the build mach
 ## The `opm` package
 
 `output_inventory`, `extract_*` and `plot_*` need `opm.io.ecl` from the `opm` package (see
-[Reading the output files](simulations.md#reading-the-output-files)). PyPI has no `opm` wheel for
+[Reading the output files](simulations.md#reading-the-output-files)), and numpy and matplotlib,
+which are installed only together with it. PyPI has no `opm` wheel for
 every Python version (none for 3.15 at the time of writing; 3.12 works). On macOS the `opm` wheel
 from PyPI links against Homebrew libraries, so it also needs `brew install cjson fmt`, on every
 Mac that uses the plugin, bundled or not. On Linux the wheel is self-contained.

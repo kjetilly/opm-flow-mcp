@@ -1,5 +1,3 @@
 # Installed by scripts/launch.py into its own virtual environment (venv + pip).
 # Keep in sync with [project.dependencies] of pyproject.toml.
 mcp>=2.3
-numpy>=2.5.4
-matplotlib>=3.11.2

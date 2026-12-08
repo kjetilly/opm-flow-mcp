@@ -270,8 +270,8 @@ def bundle_config(config: dict, flow: str) -> str | None:
 
 def install_packages(python: str, site_dir: Path, work: Path, launch: ModuleType
                      ) -> tuple[dict[str, str], list[str]]:
-    """Install the requirements as the launcher does (requirements.txt, then each line of
-    requirements-optional.txt on its own, skipped when it fails) into a scratch virtual
+    """Install the requirements as the launcher does (requirements.txt, then all of
+    requirements-optional.txt in one pip command, skipped as a whole when it fails) into a scratch virtual
     environment, and copy that environment's site-packages to site_dir. Returns the installed
     distributions and the optional requirements that could not be installed."""
     venv = work / "venv"
@@ -280,11 +280,11 @@ def install_packages(python: str, site_dir: Path, work: Path, launch: ModuleType
     pip = [vpython, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile"]
     run([*pip, "-r", str(HERE / "requirements.txt")], "installing requirements.txt")
     missing = []
-    for requirement in launch.optional_requirements():
-        if run([*pip, requirement], f"installing {requirement}", check=False).returncode != 0:
-            say(f"WARNING: optional package {requirement!r} could not be installed for this "
-                f"Python and platform; the plugin will work without the tools that need it")
-            missing.append(requirement)
+    optional = launch.optional_requirements()
+    if optional and run([*pip, *optional], f"installing {' '.join(optional)}", check=False).returncode != 0:
+        say(f"WARNING: the optional packages {', '.join(optional)} could not be installed for this "
+            f"Python and platform; the plugin will work without the output tools that need them")
+        missing = optional
 
     paths = json.loads(python_output(vpython, "import json, sysconfig; print(json.dumps("
                                      "[sysconfig.get_path('purelib'), sysconfig.get_path('platlib')]))"))
@@ -545,7 +545,7 @@ def build(args: argparse.Namespace) -> None:
           f"{target['machine']}")
     print(f"  packages: {', '.join(f'{n} {v}' for n, v in packages.items())}")
     for requirement in missing:
-        print(f"  NOT bundled: {requirement} (no installable wheel for this Python and platform)")
+        print(f"  NOT bundled: {requirement} (the optional packages could not all be installed for this Python and platform)")
     for line in flow_lines:
         print(f"  {line}")
     for note in notes:
