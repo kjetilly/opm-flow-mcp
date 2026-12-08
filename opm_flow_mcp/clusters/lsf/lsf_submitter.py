@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from ...runners import CommandError
-from ...runners.json_output import parse_json
+from ...runners.json_output import parse_json, return_code_hint
 from ..base_submitter import BaseSubmitter
 from ..job import JobSpec, job_state
 
@@ -39,7 +39,7 @@ class LsfSubmitter(BaseSubmitter):
         # bjobs returns non-zero when a job is not found but still prints its JSON (with an
         # ERROR entry for that job), so the output decides, not the return code.
         result = self._run(cmd, check=False, what=what)
-        data = parse_json(result, what)
+        data = parse_json(result, what, return_code_hint(self._run, result))
         records = data.get("RECORDS") if isinstance(data, dict) else None
         if not isinstance(records, list):
             raise CommandError.from_result(

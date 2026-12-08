@@ -20,6 +20,7 @@ a shared file system between this machine and the cluster.
 import asyncio
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -77,7 +78,14 @@ def test_remote_path_translation_errors() -> None:
          "path_map": [{"local": "H:", "remote": "/reservoir"}]}, "test")
     cluster = Cluster(config)
     assert isinstance(cluster.runner, SshRunner) and isinstance(cluster.runner._run, LocalRunner)
+    # Remote commands run in a bash login shell, where the scheduler commands are on PATH.
+    assert cluster.runner.wrap(["bqueues", "-json"])[-2:] == ["cluster", "bash -lc 'bqueues -json'"]
+    assert cluster.runner.wrap(["squeue", "--me", "a b"])[-1] == "bash -lc " + shlex.quote("squeue --me 'a b'")
+    multi = cluster.runner.wrap(["python3", "-c", "import sys\nprint(sys.argv)", "x!"])[-1]
+    assert "\n" not in multi and "!" not in multi and multi.startswith("bash -lc 'eval ")
+    cluster.runner.login_shell = False
     assert cluster.runner.wrap(["squeue", "--me", "a b"])[-2:] == ["cluster", "squeue --me 'a b'"]
+    cluster.runner.login_shell = True
     assert cluster.to_remote(r"H:\a\B.DATA", "deck file") == "/reservoir/a/B.DATA"
     assert cluster.to_remote("/already/on/server.DATA", "deck file") == "/already/on/server.DATA"
     with pytest.raises(JobError, match="not below any 'local' prefix"):
@@ -666,3 +674,41 @@ def test_slurm_end_to_end(tmp_path: Path) -> None:
         tmp_path, os.environ["OPM_MCP_TEST_SLURM_HOST"],
         os.environ.get("OPM_MCP_TEST_SLURM_DECK", "/home/OPM/opm-data-master/spe1/SPE1CASE1.DATA"),
         os.environ.get("OPM_MCP_TEST_SLURM_QUEUE", "opm"), int(os.environ.get("OPM_MCP_TEST_SLURM_CORES", "8"))))
+
+
+def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
+    """A cluster where `ssh host bqueues` fails with "command not found" but
+    `ssh host 'bash -lc "bqueues"'` works: the scheduler is only on the PATH that bash's login
+    files set up. A fake ssh stands in for the host: it runs the remote command line the way
+    sshd does (with sh, a bare PATH and the remote user's HOME), and the fake LSF is added to
+    PATH in that HOME's .bash_profile."""
+    home = tmp_path / "home"
+    home.mkdir()
+    python_dir = Path(sys.executable).parent  # the fake LSF needs this Python, not the system's
+    (home / ".bash_profile").write_text(
+        f'export PATH="{HERE / "fake_lsf"}:{python_dir}:$PATH"\n'
+        f'export FAKE_LSF_DIR="{tmp_path / "lsf_state"}"\n'
+        'export FAKE_LSF_QUEUES="normal:4,short:2"\n'
+        'echo "Welcome to the cluster"\n')  # a banner on stdout must not break the JSON parsing
+    ssh = tmp_path / "fake_ssh"
+    ssh.write_text('#!/bin/sh\n# usage: fake_ssh [options] host "command line"\n'
+                   'for last; do :; done\n'
+                   f'HOME="{home}" PATH="{python_dir}:/usr/bin:/bin" exec sh -c "$last"\n')
+    ssh.chmod(0o755)
+    data = {"scheduler": "lsf", "hostname": "computecluster", "ssh_command": str(ssh), "ssh_options": [],
+            "queues": [{"name": "normal", "cores_per_node": 4}, {"name": "short", "cores_per_node": 2}]}
+
+    cluster = Cluster(ClusterConfig.from_dict(data, "test"))
+    assert cluster.runner.wrap(["bqueues"])[-1] == "bash -lc bqueues"
+    queues = cluster.list_queues()
+    assert "scheduler_query_error" not in queues, queues
+    assert {q["name"] for q in queues["queues"]} == {"normal", "short"}
+    assert all(q["scheduler_info"] for q in queues["queues"]), queues  # the live bqueues answer
+    # Files on the host are reached through the same login shell (multi-line python -c ... script).
+    assert cluster.files.stat(str(home / ".bash_profile"))["exists"] is True
+
+    # Without the login shell the scheduler is not found, and the error says what to do.
+    plain = Cluster(ClusterConfig.from_dict({**data, "login_shell": False}, "test"))
+    assert plain.runner.wrap(["bqueues"])[-1] == "bqueues"
+    error = plain.list_queues()["scheduler_query_error"]
+    assert error["return_code"] == 127 and "login_shell" in error["explanation"], error

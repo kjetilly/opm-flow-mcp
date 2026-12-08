@@ -48,6 +48,7 @@ class ClusterConfig:
     ssh_command: str | None = None
     ssh_options: list[str] | None = None
     shell_init: str | None = None
+    login_shell: bool = True
     setup_commands: list[str] = field(default_factory=list)
     work_dir: str | None = None
     command_timeout_seconds: float = 60.0
@@ -89,7 +90,7 @@ class ClusterConfig:
 
 _TOP_KEYS = {
     "hostname", "scheduler", "queues", "default_queue", "flow_binary", "mpi_command", "python", "ssh_command",
-    "ssh_options", "shell_init", "setup_commands", "work_dir", "command_timeout_seconds", "path_map",
+    "ssh_options", "shell_init", "login_shell", "setup_commands", "work_dir", "command_timeout_seconds", "path_map",
 }
 _QUEUE_KEYS = {"name", "cores_per_node", "memory_gb_per_node", "max_wall_time_minutes", "description", "submit_args"}
 
@@ -157,6 +158,9 @@ class _Parser:
         for key in ("mpi_command", "ssh_options", "setup_commands"):
             if data.get(key) is not None:
                 setattr(config, key, self.str_list(data[key], key))
+        if data.get("login_shell") is not None:
+            self.expect(isinstance(data["login_shell"], bool), "'login_shell' must be true or false")
+            config.login_shell = data["login_shell"]
         if data.get("command_timeout_seconds") is not None:
             t = data["command_timeout_seconds"]
             self.expect(isinstance(t, (int, float)) and t > 0, "'command_timeout_seconds' must be a positive number")

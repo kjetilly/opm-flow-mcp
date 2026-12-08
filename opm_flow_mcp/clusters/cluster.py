@@ -36,7 +36,8 @@ class Cluster:
         self.config = config
         self.runner = runner or get_runner(
             config.hostname, timeout=config.command_timeout_seconds, python=config.python,
-            ssh_command=config.ssh_command, ssh_options=config.ssh_options, shell_init=config.shell_init)
+            ssh_command=config.ssh_command, ssh_options=config.ssh_options, shell_init=config.shell_init,
+            login_shell=config.login_shell)
         self.submitter = submitter or get_submitter(config.scheduler, self.runner)
         self.files = RemoteFiles(self.runner)
         self.registry = JobRegistry(config.target, store)

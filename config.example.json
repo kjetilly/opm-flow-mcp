@@ -9,6 +9,7 @@
     "default_queue": "normal",
     "flow_binary": "flow",
     "mpi_command": ["mpirun", "-np", "{cores}"],
+    "login_shell": true,
     "setup_commands": ["module load opm-simulators"],
     "work_dir": "/reservoir/opm_flow_mcp_runs",
     "command_timeout_seconds": 60,

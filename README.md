@@ -333,7 +333,8 @@ The server tells the model which of these applies: the sentence is appended to t
 | `work_dir` | Where output directories go when a call gives no `output_dir`. Default: `opm_flow_mcp_runs/` next to the deck. |
 | `path_map` | Optional `{"local", "remote"}` prefixes. A deck or output path below a `local` prefix is rewritten to the `remote` one; the longest prefix wins; drive letters compare case-insensitively and `\` becomes `/`. A path that is already absolute on the server passes through. |
 | `python` | Python 3 on the execution host for the file helper. Default `python3`. |
-| `ssh_command`, `ssh_options`, `shell_init` | ssh executable, its options (default `-o BatchMode=yes -o ConnectTimeout=15`), and a shell line run before every remote command (e.g. `source /etc/profile` if `sbatch` is not on the non-interactive PATH). |
+| `login_shell` | `true` (default): every command on the host runs as `ssh <hostname> bash -lc '<command>'`, i.e. in a bash login shell. The shell ssh starts for a command is not a login shell, and on many clusters it has neither the scheduler (`bsub`, `bqueues`, `sbatch`, …) nor the module system on its `PATH` (`ssh host bqueues` says "command not found" while `ssh host 'bash -lc "bqueues"'` works). It also makes the commands independent of the account's own shell (csh/tcsh). `false`: pass the command to the remote shell as it is. |
+| `ssh_command`, `ssh_options`, `shell_init` | ssh executable, its options (default `-o BatchMode=yes -o ConnectTimeout=15`), and a shell line run before every remote command, inside the login shell (e.g. `module load lsf`). |
 | `command_timeout_seconds` | Timeout for each scheduler/ssh command. Default 60. |
 
 ssh must work without a password prompt (key or agent); `BatchMode=yes` makes it fail at once otherwise.
@@ -641,6 +642,27 @@ uv run pytest -s
 ```
 
 The test starts the server as a stdio subprocess with the SDK's `Client` and calls all nine tools. It runs `SPE1CASE1.DATA` and a broken copy of it (with `EQLDIMSWRONG`, written to a temp directory), then extracts and plots its output. It also plots `PERMX` on a dry run of the 2D corner-point cross-section `spe10model1/SPE10_MODEL1_CP.DATA` (100×1×20).
+
+### Testing a deployment
+
+[test_deployment.py](test_deployment.py) tests the real setup: it starts the server the way a client does (through `scripts/launch.py`), with your configuration, and calls every MCP tool once on SPE1CASE1 from opm-data. It submits real jobs: one single job and an ensemble of two. Run it as a script with the server's Python (it needs only the `mcp` package), or with pytest, where it is skipped unless asked for:
+
+```sh
+OPM_MCP_CONFIG=/path/to/config.json python test_deployment.py
+OPM_MCP_DEPLOYMENT_TEST=1 pytest -s test_deployment.py
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `OPM_MCP_TEST_DECK` | `SPE1CASE1.DATA` as seen from this machine (translated with `path_map`), or its path on the cluster. Default: `../opm-data/spe1/SPE1CASE1.DATA`. |
+| `OPM_MCP_TEST_OUTPUT_DIR` | Base directory for the jobs' output, writable from the cluster. Default: the configured `work_dir`. |
+| `OPM_MCP_TEST_QUEUE`, `OPM_MCP_TEST_CORES` | Queue (default: the default queue) and cores per job (default 1). |
+| `OPM_MCP_TEST_TIMEOUT` | Seconds to wait for the jobs, pending time included. Default 900. |
+| `OPM_MCP_TEST_SERVER` | `launcher` (default) or `module` (`python -m opm_flow_mcp` with this Python). |
+
+Each step ends as PASS, FAIL (with the tool's full error text) or SKIP with the reason. Steps are skipped when the setup rules them out: `run_deck` and `validate_deck` when local runs are disabled or the deck is not on this machine, and the output tools (`output_inventory`, `extract_*`, `plot_*`) when no finished run has its files visible here, i.e. the cluster's output directory is not covered by `path_map`. The exit code is 1 if a step failed.
+
+### Unit and end-to-end tests
 
 [test_plugin.py](test_plugin.py) checks the packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all version numbers agree, and that the launcher keeps stdout clean. [test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
 

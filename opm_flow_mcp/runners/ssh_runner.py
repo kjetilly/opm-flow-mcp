@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import shlex
 import subprocess
 from collections.abc import Callable
@@ -9,42 +10,61 @@ from .command_error import CommandError
 
 
 class SshRunner:
-    """Wraps another runner: every command becomes `ssh <hostname> <command>`.
+    """Wraps another runner: every command becomes `ssh <hostname> bash -lc '<command>'`.
+
+    The command runs in a bash *login* shell (`login_shell`, on by default), because the shell
+    that ssh starts for a command is not a login shell and on many clusters does not have the
+    scheduler (bsub, bqueues, sbatch, ...) or the module system on its PATH; the user's login
+    shell may also be csh. Set login_shell to False to pass the command to the remote shell as
+    it is. `shell_init` is a shell line run before each command (e.g. "module load lsf").
 
     BatchMode is on by default, so ssh fails at once instead of waiting for a password nobody
-    can type; set up key-based login for the host. `shell_init` is a shell line run before
-    each command (e.g. "source /etc/profile" when the non-interactive PATH lacks sbatch).
+    can type; set up key-based login for the host.
     """
 
     DEFAULT_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
 
     def __init__(self, runner: Callable[..., subprocess.CompletedProcess[str]], hostname: str, *,
                  ssh_command: str = "ssh", ssh_options: list[str] | None = None, shell_init: str | None = None,
-                 python: str = "python3") -> None:
+                 login_shell: bool = True, python: str = "python3") -> None:
         self._run = runner
         self.hostname = hostname
         self.ssh_command = ssh_command
         self.ssh_options = list(self.DEFAULT_OPTIONS if ssh_options is None else ssh_options)
         self.shell_init = shell_init
+        self.login_shell = login_shell
         self.python = python
         self.where = f"through ssh on host {hostname!r}"
 
     def wrap(self, cmd: list[str]) -> list[str]:
         """The local command line that runs `cmd` on the host."""
-        remote = shlex.join(str(c) for c in cmd)
+        script = shlex.join(str(c) for c in cmd)
+        if not self.login_shell:
+            if self.shell_init:
+                script = f"{self.shell_init}\n{script}"
+            return [self.ssh_command, *self.ssh_options, self.hostname, script]
         if self.shell_init:
-            remote = f"{self.shell_init}\n{remote}"
-        return [self.ssh_command, *self.ssh_options, self.hostname, remote]
+            script = f"{self.shell_init}; {script}"
+        if "\n" in script or "!" in script:
+            # The remote login shell (possibly csh) parses the line before bash sees it, and csh
+            # cannot quote a newline or '!': hand such scripts over base64-encoded.
+            encoded = base64.b64encode(script.encode()).decode()
+            script = f'eval "$(echo {encoded} | base64 -d)"'
+        return [self.ssh_command, *self.ssh_options, self.hostname, f"bash -lc {shlex.quote(script)}"]
 
-    def _hint(self, returncode: int) -> str:
+    def hint(self, returncode: int) -> str:
         if returncode == 255:
             return (f" Return code 255 comes from ssh itself: the connection to {self.hostname!r} failed "
                     "(host unreachable, unknown host name, or key-based login not set up; password prompts "
                     "are disabled with BatchMode=yes). See stderr below.")
         if returncode == 127:
             return (f" Return code 127 means the remote shell on {self.hostname!r} did not find the command. "
-                    "Non-interactive ssh sessions often have a shorter PATH; give full paths in the "
-                    "configuration or set shell_init (e.g. \"source /etc/profile\").")
+                    + ("The command ran in a bash login shell (bash -lc), so it is not on the PATH that "
+                       "bash's login files set up (or bash itself is missing on the host); give full paths "
+                       "in the configuration or load it with shell_init (e.g. \"module load lsf\")."
+                       if self.login_shell else
+                       "Non-interactive ssh sessions often have a shorter PATH; set login_shell to true, "
+                       "give full paths in the configuration, or set shell_init."))
         return ""
 
     def __call__(self, cmd: list[str], *, check: bool = True, what: str | None = None,
@@ -54,5 +74,5 @@ class SshRunner:
         if check and result.returncode != 0:
             raise CommandError.from_result(
                 f"Could not {what}: the remote command {str(cmd[0])!r} exited with return code "
-                f"{result.returncode} ({self.where})." + self._hint(result.returncode), result)
+                f"{result.returncode} ({self.where})." + self.hint(result.returncode), result)
         return result

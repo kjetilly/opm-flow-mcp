@@ -117,6 +117,12 @@ class JobMonitor:
         if scheduler_error is not None:
             base["scheduler_query_error"] = scheduler_error.details()
         gone = self.submitter.not_listed if scheduler_error is None else "the scheduler query failed"
+        if rec is None and self.submitter.scheduler == "local" and scheduler_error is None:
+            # No queue to wait in: a process that is gone without a status file never ran the job.
+            return {**base, "state": "failed", "exit_code": None, "source": "process id",
+                    "explanation": f"The job's process ended without writing its status file "
+                                   f"{job['status_file']}: the job script did not start or was killed "
+                                   "at once. See the job log."}
         if rec is None:
             return {**base, "state": "unknown", "exit_code": None, "source": "none",
                     "explanation": f"State unknown: {gone} and the job never wrote its status file "

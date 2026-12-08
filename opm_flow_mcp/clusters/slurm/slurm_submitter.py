@@ -6,7 +6,7 @@ import shlex
 from typing import Any
 
 from ...runners import CommandError
-from ...runners.json_output import parse_json
+from ...runners.json_output import parse_json, return_code_hint
 from ..base_submitter import BaseSubmitter, Runner
 from ..job import FINAL_STATES, JobSpec, job_state
 
@@ -91,7 +91,7 @@ class SlurmSubmitter(BaseSubmitter):
         result = self._run(json_cmd, check=False, what=what)
         if result.returncode == 0:
             self._json = True
-            return "json", parse_json(result, what), json_cmd
+            return "json", parse_json(result, what, return_code_hint(self._run, result)), json_cmd
         if self._json is True:
             raise CommandError.from_result(
                 f"Could not {what}: {json_cmd[0]!r} exited with return code {result.returncode}.", result)

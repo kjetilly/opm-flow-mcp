@@ -8,9 +8,10 @@ from ...runners import CommandError
 from ..base_submitter import BaseSubmitter
 from ..job import JobSpec, job_state
 
-# Writes the job script (from stdin) next to the log, starts it detached from this shell with
-# all its streams redirected, and prints the process id.
-START = 'cat > "$0"; nohup bash "$0" > "$1" 2>&1 < /dev/null & echo $!'
+# Writes the job script (from stdin) next to the log, starts it in the background with all its
+# streams redirected and hang-ups ignored (what nohup does, without needing nohup), and prints
+# the process id.
+START = 'cat > "$0"; (trap "" HUP; exec bash "$0" > "$1" 2>&1 < /dev/null) & echo $!'
 
 
 class LocalSubmitter(BaseSubmitter):
