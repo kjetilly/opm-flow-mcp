@@ -82,7 +82,10 @@ def test_remote_path_translation_errors() -> None:
     assert cluster.runner.wrap(["bqueues", "-json"])[-2:] == ["cluster", "bash -lc 'bqueues -json'"]
     assert cluster.runner.wrap(["squeue", "--me", "a b"])[-1] == "bash -lc " + shlex.quote("squeue --me 'a b'")
     multi = cluster.runner.wrap(["python3", "-c", "import sys\nprint(sys.argv)", "x!"])[-1]
-    assert "\n" not in multi and "!" not in multi and multi.startswith("bash -lc 'eval ")
+    # Newlines and '!' (which csh cannot quote) are spelled out readably, never encoded.
+    assert "\n" not in multi and "!" not in multi
+    assert multi == "bash -lc " + shlex.quote(r"python3 -c $'import sys\nprint(sys.argv)' $'x\x21'")
+    assert "base64" not in multi and "eval" not in multi
     cluster.runner.login_shell = False
     assert cluster.runner.wrap(["squeue", "--me", "a b"])[-2:] == ["cluster", "squeue --me 'a b'"]
     cluster.runner.login_shell = True

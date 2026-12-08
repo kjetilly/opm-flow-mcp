@@ -1,12 +1,29 @@
 from __future__ import annotations
 
-import base64
 import shlex
 import subprocess
 from collections.abc import Callable
 from typing import Any
 
 from .command_error import CommandError
+
+
+# Characters that the remote login shell (possibly csh) cannot carry inside quotes, and how bash
+# spells them inside $'...'.
+_ANSI_C_ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t", "!": "\\x21"}
+
+
+def bash_quote(word: str) -> str:
+    """Quote `word` for bash so that the result is one line without '!'.
+
+    Ordinary words are quoted as shlex.quote does. A word with a newline or a '!' is written
+    in bash's $'...' form, with the newline as \\n and the '!' as \\x21: the remote login shell
+    (possibly csh) parses the line before bash sees it, and csh cannot quote either character.
+    The text stays readable, so the command in an error message can be checked by eye.
+    """
+    if "\n" not in word and "\r" not in word and "!" not in word:
+        return shlex.quote(word)
+    return "$'" + "".join(_ANSI_C_ESCAPES.get(ch, ch) for ch in word) + "'"
 
 
 class SshRunner:
@@ -38,18 +55,17 @@ class SshRunner:
 
     def wrap(self, cmd: list[str]) -> list[str]:
         """The local command line that runs `cmd` on the host."""
-        script = shlex.join(str(c) for c in cmd)
         if not self.login_shell:
+            script = shlex.join(str(c) for c in cmd)
             if self.shell_init:
                 script = f"{self.shell_init}\n{script}"
             return [self.ssh_command, *self.ssh_options, self.hostname, script]
+        script = " ".join(bash_quote(str(c)) for c in cmd)
         if self.shell_init:
-            script = f"{self.shell_init}; {script}"
-        if "\n" in script or "!" in script:
-            # The remote login shell (possibly csh) parses the line before bash sees it, and csh
-            # cannot quote a newline or '!': hand such scripts over base64-encoded.
-            encoded = base64.b64encode(script.encode()).decode()
-            script = f'eval "$(echo {encoded} | base64 -d)"'
+            init = self.shell_init
+            if "\n" in init or "\r" in init or "!" in init:
+                init = f"eval {bash_quote(init)}"
+            script = f"{init}; {script}"
         return [self.ssh_command, *self.ssh_options, self.hostname, f"bash -lc {shlex.quote(script)}"]
 
     def hint(self, returncode: int) -> str:
