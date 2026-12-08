@@ -14,7 +14,8 @@ logger = logging.getLogger("opm_flow_mcp.clusters")
 
 class JobMonitor:
     """Works out the state of registered jobs from two sources: the submitter (the queueing
-    system) and the JSON status file every job writes itself.
+    system) and the JSON status file every job writes itself, plus whether the job was cancelled
+    through this server.
 
     The scheduler is asked first. The status file fills in what the scheduler cannot say:
     the exit code, and the outcome of jobs the scheduler has already forgotten. Final states
@@ -46,6 +47,13 @@ class JobMonitor:
             st = scheduler.get(job_id)
             if st is None or st["state"] == "unknown" or (st["state"] in FINAL_STATES and st.get("exit_code") is None):
                 st = self._with_status_file(job, st, scheduler_error)
+            if (job.get("cancel_requested_at") and st["state"] in ("failed", "unknown")
+                    and "scheduler_query_error" not in st):
+                # Cancelled through this server. A cancelled job looks failed to LSF and to the local
+                # submitter (killed, no exit code), and unknown once a scheduler has forgotten it.
+                # (Unknown because the scheduler could not be asked says nothing: it is left as it is.)
+                st = {**st, "state": "cancelled", "scheduler_reported_state": st["state"],
+                      "explanation": f"Cancelled with cancel_job at {job['cancel_requested_at']}."}
             if st["state"] in ("failed", "cancelled", "unknown"):
                 st.update(self._log(job))
             if st["state"] in FINAL_STATES:

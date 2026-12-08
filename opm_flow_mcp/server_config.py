@@ -85,7 +85,7 @@ class ServerConfig:
             where = f"on host {c.hostname}" if c.hostname else "on this machine"
             cluster = (f"A cluster is configured: {c.scheduler.upper()} {where}, queues "
                        f"{[q.name for q in c.queues]}. Use list_queues, submit_job / submit_ensemble, "
-                       "job_status and list_job_output_files for it.")
+                       "job_status, cancel_job and list_job_output_files for it.")
             if self.local.enabled:
                 return cluster + " Runs on this machine are also available with run_deck."
             return cluster + (" Runs on this machine are DISABLED in the configuration: run_deck is not "

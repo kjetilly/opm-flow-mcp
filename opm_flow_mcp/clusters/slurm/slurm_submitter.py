@@ -62,7 +62,7 @@ def normalize(names: list[str]) -> str:
 
 
 class SlurmSubmitter(BaseSubmitter):
-    """SLURM: sbatch --parsable, squeue --json, sacct --json, scontrol show partition --json.
+    """SLURM: sbatch --parsable, squeue --json, sacct --json, scontrol show partition --json, scancel.
 
     Some installations are built without the JSON serializer plugin (`--json` fails with
     "serializer_required"). That is detected on the first query and remembered; the same
@@ -158,6 +158,21 @@ class SlurmSubmitter(BaseSubmitter):
         if missing and self._sacct is not False:
             out.update(self._accounting(missing))
         return out
+
+    def cancel(self, jobs: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        # scancel is silent when it succeeds. With several ids it reports each one it could not
+        # cancel on a line of its own ("Kill job error on job id 12: ...") and exits non-zero.
+        ids = list(jobs)
+        result = self._run(["scancel", *ids], check=False, what="cancel the job with scancel")
+        if result.returncode == 0:
+            return {j: {"requested": True, "message": "scancel accepted the request."} for j in ids}
+        lines = (result.stderr + result.stdout).splitlines()
+        errors = {j: [line.strip() for line in lines if re.search(rf"\b{j}\b", line)] for j in ids}
+        if not any(errors.values()):  # a failure that is not about a particular job
+            raise CommandError.from_result(
+                f"Could not cancel the job with scancel: it exited with return code {result.returncode}.", result)
+        return {j: {"requested": False, "message": " ".join(errors[j])} if errors[j]
+                else {"requested": True, "message": "scancel accepted the request."} for j in ids}
 
     def _accounting(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Finished jobs leave squeue after a few minutes; job accounting, if enabled, remembers them."""

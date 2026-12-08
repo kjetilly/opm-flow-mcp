@@ -48,7 +48,7 @@ has every key. The file has two optional sections:
 
 | Key | Meaning |
 |---|---|
-| `enabled` | `true` by default. With `false` only cluster runs are possible: the `run_deck` tool is not offered at all, and `flow_options` describes the cluster's flow. Needs a `cluster` section. |
+| `enabled` | `true` by default. With `false` only cluster runs are possible: the `run_deck` and `cancel_run` tools are not offered at all, and `flow_options` describes the cluster's flow. Needs a `cluster` section. |
 | `flow_binary` | Path of flow on this machine. Takes precedence over `OPM_FLOW_BINARY`. A relative path with a directory part, such as `flow/bin/flow`, is relative to the plugin root (the directory that holds `opm_flow_mcp/`; that is how a [bundled flow](packaging.md#bundling-flow) is found); a bare name such as `flow` is looked up on `PATH`. |
 
 ### Local, cluster or both

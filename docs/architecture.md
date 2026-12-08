@@ -19,7 +19,7 @@ flowchart LR
 
     subgraph Server["opm-flow-mcp (Python, MCPServer)"]
         direction TB
-        Tools["Tools<br/>validate_deck · run_deck<br/>simulation_status · simulation_result<br/>output_inventory · extract_* · plot_*"]
+        Tools["Tools<br/>validate_deck · run_deck · cancel_run<br/>simulation_status · simulation_result<br/>output_inventory · extract_* · plot_*"]
         Invoke["_invoke()<br/>logging + worker thread"]
         Runs[("RUNS registry<br/>run_id → process")]
         Parser["DBG / PRT / opmi<br/>output parsers"]
@@ -70,7 +70,7 @@ flowchart LR
 
 At start-up `main()` reads the command line and the configuration, sets up logging, and shapes
 the server to what it finds: without the `opm` package it withdraws the output tools, with local
-runs switched off it withdraws `run_deck`, and it appends a sentence to the server's instructions
+runs switched off it withdraws `run_deck` and `cancel_run`, and it appends a sentence to the server's instructions
 that tells the model where simulations run. Only then does it start answering on stdio.
 
 ## A typical session
@@ -157,7 +157,7 @@ opm_flow_mcp/
     json_output.py         run_json / parse_json
     remote_files.py        RemoteFiles: mkdir, stat, list, tail through a runner
   clusters/              queueing systems
-    cluster.py             Cluster: submit, job_status, list_output_files, list_queues
+    cluster.py             Cluster: submit, job_status, cancel, list_output_files, list_queues
     cluster_config.py      ClusterConfig, Queue (the JSON configuration file)
     path_map.py            PathMap (local path <-> cluster path)
     base_submitter.py      BaseSubmitter
@@ -165,7 +165,7 @@ opm_flow_mcp/
     get_submitter.py       get_submitter(scheduler, runner)
     job.py job_script.py   JobSpec, the bash job script
     job_registry.py        JobRegistry (job id -> configuration, persisted)
-    job_monitor.py         JobMonitor (scheduler state + job status file)
+    job_monitor.py         JobMonitor (scheduler state + job status file + cancel requests)
   simulation/            flow on this machine
     run.py                 Run: a background flow process started by run_deck
     deck.py                argument checks (deck, output dir, flow options)

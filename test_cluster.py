@@ -242,6 +242,29 @@ def test_lsf_job_id_from_bsub_output(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert int(second) == int(first) + 1 and calls[0] == "bsub" and set(calls[1:]) == {"bjobs"}
 
 
+def test_scheduler_cancel_answers() -> None:
+    """What scancel and bkill say, per job: accepted, refused with the scheduler's reason, or a
+    failure that concerns no particular job (reported in full)."""
+    jobs = {"11": {}, "12": {}}
+    ok = SlurmSubmitter(CannedRunner({("scancel", False): (0, "", "")})).cancel(jobs)
+    assert all(a["requested"] for a in ok.values())
+    done = "scancel: error: Kill job error on job id 12: Job/step already completing or completed\n"
+    answers = SlurmSubmitter(CannedRunner({("scancel", False): (1, "", done)})).cancel(jobs)
+    assert answers["11"]["requested"] is True and answers["12"]["requested"] is False
+    assert "already completing or completed" in answers["12"]["message"]
+    down = "scancel: error: Unable to contact slurm controller (connect failure)\n"
+    with pytest.raises(CommandError, match="Could not cancel the job with scancel") as err:
+        SlurmSubmitter(CannedRunner({("scancel", False): (1, "", down)})).cancel(jobs)
+    assert "Unable to contact slurm controller" in err.value.stderr
+
+    out = "Job <11> is being terminated\n"
+    answers = LsfSubmitter(CannedRunner({("bkill", False): (255, out, "Job <12>: Job has already finished\n")})).cancel(jobs)
+    assert answers["11"] == {"requested": True, "message": "Job <11> is being terminated"}
+    assert answers["12"] == {"requested": False, "message": "Job <12>: Job has already finished"}
+    with pytest.raises(CommandError, match="Could not cancel the job with bkill"):
+        LsfSubmitter(CannedRunner({("bkill", False): (255, "", "LSF is down. Please wait ...\n")})).cancel(jobs)
+
+
 def test_runner_errors_keep_full_output() -> None:
     runner = LocalRunner()
     with pytest.raises(CommandError) as err:
@@ -574,7 +597,8 @@ async def local_disabled_scenario(tmp: Path) -> None:
     config, env = lsf_setup(tmp)
     async with Client(server_params(tmp, config, env, local={"enabled": False})) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-        assert "run_deck" not in names and {"submit_job", "job_status", "validate_deck"} <= names
+        assert "run_deck" not in names and "cancel_run" not in names
+        assert {"submit_job", "job_status", "cancel_job", "validate_deck"} <= names
         assert "DISABLED" in client.instructions and "LSF on this machine" in client.instructions
         q = await call(client, "list_queues")
         assert q["local_runs_enabled"] is False and q["cluster_configured"] is True
@@ -603,6 +627,128 @@ async def local_disabled_scenario(tmp: Path) -> None:
 
 def test_local_runs_can_be_disabled(tmp_path: Path) -> None:
     asyncio.run(local_disabled_scenario(tmp_path))
+
+
+# ---------------------------------------------------------------------------
+# Cancelling runs and jobs
+# ---------------------------------------------------------------------------
+
+
+def fake_flow(directory: Path) -> Path:
+    """A stand-in for flow that does not end by itself: it writes its process id to the output
+    directory and sleeps. A cancel has to stop it, not only the job script around it."""
+    flow = directory / "fake_flow"
+    flow.write_text('#!/bin/sh\nfor a; do case $a in --output-dir=*) out=${a#--output-dir=};; esac; done\n'
+                    'echo $$ > "$out/fake_flow.pid"\nexec sleep 300\n')
+    flow.chmod(0o755)
+    return flow
+
+
+async def flow_pid(output_dir: str | Path) -> int:
+    """The process id of the fake flow, once it has started."""
+    path = Path(output_dir) / "fake_flow.pid"
+    for _ in range(300):
+        if path.is_file() and path.read_text().strip():
+            return int(path.read_text())
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"the fake flow never started (no {path})")
+
+
+async def assert_stopped(pid: int) -> None:
+    """The process ends, and is reaped by its parent (or by init, for orphans), within a few seconds."""
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"process {pid} is still running after the cancel")
+
+
+async def cancel_local_scenario(tmp: Path) -> None:
+    """No cluster: cancel_run for run_deck, cancel_job for local jobs and an ensemble."""
+    flow = fake_flow(tmp)
+    async with Client(server_params(tmp, None, {"OPM_MCP_WORKDIR": str(tmp / "work")},
+                                    local={"flow_binary": str(flow)})) as client:
+        # --- run_deck ---
+        r = await call(client, "run_deck", deck_path=str(SPE1), output_dir=str(tmp / "run"))
+        pid = await flow_pid(tmp / "run")
+        c = await call(client, "cancel_run", run_id=r["run_id"])
+        print("cancel_run    :", c["status"]["state"], c["return_code"], c["note"])
+        assert c["cancelled"] is True and c["process_state"] == "exited" and c["status"]["state"] == "cancelled"
+        await assert_stopped(pid)
+        s = await call(client, "simulation_status", run_id=r["run_id"])
+        assert s["state"] == "cancelled" and s["process"]["cancelled"] is True
+        again = await call(client, "cancel_run", run_id=r["run_id"])
+        assert again["cancelled"] is True and again["note"].startswith("Nothing to cancel")
+        text = await call_error(client, "cancel_run", run_id="nope")
+        assert "Unknown run_id 'nope'" in text and r["run_id"] in text
+
+        # --- a local job ---
+        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "job"))
+        pid = await flow_pid(tmp / "job")
+        assert (await call(client, "job_status", job_id=job["job_id"]))["state"] == "running"
+        c = await call(client, "cancel_job", job_id=job["job_id"])
+        print("cancel_job    :", c)
+        assert c["cancel_requested"] is True and c["state_before"] == "running"
+        assert c["state"] == "cancelled" and c["finished"] is True and c["note"] == "Cancelled."
+        await assert_stopped(pid)
+        st = await call(client, "job_status", job_id=job["job_id"])
+        assert st["state"] == "cancelled" and "Cancelled with cancel_job" in st["status"]["explanation"]
+        assert st["cancel_requested_at"]
+        again = await call(client, "cancel_job", job_id=job["job_id"])
+        assert again["cancel_requested"] is False and "already ended (cancelled)" in again["message"]
+
+        # --- an ensemble ---
+        ens = await call(client, "submit_ensemble", deck_paths=[str(SPE1), str(SPE1_DIR / "SPE1CASE2.DATA")],
+                         cores=1, output_dir=str(tmp / "ens"))
+        pids = [await flow_pid(j["output_dir"]) for j in ens["jobs"]]
+        c = await call(client, "cancel_job", job_id=ens["ensemble_id"])
+        print("cancel ens.   :", c["num_cancel_requested"], "of", c["num_jobs"], [j["state"] for j in c["jobs"]])
+        assert c["num_jobs"] == c["num_cancel_requested"] == 2 and all(j["state"] == "cancelled" for j in c["jobs"])
+        for pid in pids:
+            await assert_stopped(pid)
+        st = await call(client, "job_status", job_id=ens["ensemble_id"])
+        assert st["state"] == "cancelled" and st["finished"] and st["state_counts"] == {"cancelled": 2}
+
+        text = await call_error(client, "cancel_job", job_id="424242")
+        assert "Unknown job or ensemble id '424242'" in text
+
+
+def test_cancel_local(tmp_path: Path) -> None:
+    asyncio.run(cancel_local_scenario(tmp_path))
+
+
+async def cancel_lsf_scenario(tmp: Path) -> None:
+    """LSF (the fake one): cancel_job uses bkill on running and pending jobs."""
+    config, env = lsf_setup(tmp)
+    config["flow_binary"] = str(fake_flow(tmp))
+    async with Client(server_params(tmp, config, {**env, "FAKE_LSF_PEND_SECONDS": "0"})) as client:
+        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "running"))
+        pid = await flow_pid(tmp / "running")
+        c = await call(client, "cancel_job", job_id=job["job_id"])
+        print("bkill running :", c["message"], "->", c["state"])
+        assert c["cancel_requested"] is True and c["message"] == f"Job <{job['job_id']}> is being terminated"
+        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=30, poll_interval_seconds=0.2)
+        assert st["state"] == "cancelled" and st["status"]["scheduler_state"] == "EXIT"
+        assert st["status"]["scheduler_reported_state"] == "failed"  # LSF itself calls it EXIT
+        await assert_stopped(pid)
+        again = await call(client, "cancel_job", job_id=job["job_id"])
+        assert again["cancel_requested"] is False and "already ended" in again["message"]
+
+    pending = tmp / "pending"
+    pending.mkdir()
+    async with Client(server_params(pending, config, {**env, "FAKE_LSF_PEND_SECONDS": "60"})) as client:
+        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(pending / "out"))
+        c = await call(client, "cancel_job", job_id=job["job_id"])
+        print("bkill pending :", c["state_before"], "->", c["state"])
+        assert c["state_before"] == "pending" and c["cancel_requested"] is True
+        assert c["state"] == "cancelled" and c["finished"] is True
+        assert not (pending / "out" / "fake_flow.pid").exists()  # it never ran
+
+
+def test_cancel_lsf(tmp_path: Path) -> None:
+    asyncio.run(cancel_lsf_scenario(tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -657,6 +803,13 @@ async def slurm_scenario(tmp: Path, host: str, deck: str, queue: str, cores: int
         st = await call(client, "job_status", job_id=ens["ensemble_id"], timeout_seconds=300, poll_interval_seconds=2)
         print("ensemble done :", st["state"], st["state_counts"])
         assert st["state"] == "completed", st
+
+        job = await call(client, "submit_job", deck_path=deck, cores=1)
+        c = await call(client, "cancel_job", job_id=job["job_id"])
+        print("scancel       :", c)
+        assert c["cancel_requested"] is True, c
+        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=120, poll_interval_seconds=2)
+        assert st["state"] == "cancelled", st
 
     # A partition the scheduler does not have: sbatch's own message must come back.
     bad = tmp / "badqueue"

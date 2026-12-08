@@ -23,10 +23,13 @@ STATES = {
 BJOBS_FIELDS = "jobid stat exit_code exit_reason pend_reason queue job_name exec_host submit_time start_time finish_time"
 BQUEUES_FIELDS = "queue_name status priority max njobs pend run"
 RE_BSUB_JOB = re.compile(r"Job <(\d+)>")
+# bkill answers each job on a line of its own: "Job <12> is being terminated" when it accepts,
+# "Job <12>: Job has already finished" (with a colon) when it does not.
+RE_BKILL_JOB = re.compile(r"Job <(\d+)>(:?)\s*(.*)")
 
 
 class LsfSubmitter(BaseSubmitter):
-    """IBM Spectrum LSF: bsub, bjobs -json, bqueues -json.
+    """IBM Spectrum LSF: bsub, bjobs -json, bqueues -json, bkill.
 
     bsub has no machine-readable output: the job id is taken from the "Job <id>" in its
     message. Every job also gets a unique name, so if that pattern is ever missing the id is
@@ -100,6 +103,21 @@ class LsfSubmitter(BaseSubmitter):
                 submit_time=rec.get("SUBMIT_TIME") or None, start_time=rec.get("START_TIME") or None,
                 finish_time=rec.get("FINISH_TIME") or None)
         return out
+
+    def cancel(self, jobs: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        ids = list(jobs)
+        result = self._run(["bkill", *ids], check=False, what="cancel the job with bkill")
+        answers: dict[str, dict[str, Any]] = {}
+        for line in (result.stdout + "\n" + result.stderr).splitlines():
+            match = RE_BKILL_JOB.search(line)
+            if match and match.group(1) in jobs:
+                answers[match.group(1)] = {"requested": not match.group(2), "message": line.strip()}
+        if result.returncode != 0 and not answers:  # a failure that is not about a particular job
+            raise CommandError.from_result(
+                f"Could not cancel the job with bkill: it exited with return code {result.returncode}.", result)
+        accepted = {"requested": True, "message": "bkill accepted the request."}
+        return {j: answers.get(j, accepted if result.returncode == 0 else
+                               {"requested": False, "message": "bkill did not report on this job."}) for j in ids}
 
     def queue_info(self) -> dict[str, Any] | None:
         cmd = ["bqueues", "-json", "-o", BQUEUES_FIELDS]

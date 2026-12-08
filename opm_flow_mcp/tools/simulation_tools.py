@@ -57,6 +57,24 @@ def tool_run_deck(arguments: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def tool_cancel_run(arguments: dict[str, Any]) -> dict[str, Any]:
+    run_id = arguments.get("run_id")
+    run = RUNS.get(run_id) if run_id else None
+    if run is None:
+        raise ToolError(f"Unknown run_id {run_id!r}. Known runs: {sorted(RUNS) or 'none'}. Runs started before "
+                        "the server last restarted cannot be cancelled with this tool.")
+    cancelled = run.cancel()
+    while run.ended is None:  # let the reaper close the log file
+        time.sleep(0.01)
+    result = run.describe()
+    if cancelled:
+        result["note"] = "flow was stopped. Results written before it stopped stay in output_dir."
+    else:
+        result["note"] = f"Nothing to cancel: flow had already exited with return code {run.returncode}."
+    result["status"] = status_from(run, run.dbg_path)
+    return result
+
+
 def tool_simulation_status(arguments: dict[str, Any]) -> dict[str, Any]:
     run, dbg = locate_run(arguments)
     return status_from(run, dbg)

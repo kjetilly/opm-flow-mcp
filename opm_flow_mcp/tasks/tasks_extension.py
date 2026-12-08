@@ -82,7 +82,8 @@ class TasksExtension(Extension):
         try:
             result = await call_next(ctx)
         except asyncio.CancelledError:
-            task.set("cancelled", "Cancelled by the client (the cluster job itself is not cancelled).")
+            task.set("cancelled", "Cancelled by the client. Only the waiting stopped: the job itself "
+                                  "keeps going; cancel_job cancels it.")
             raise
         except MCPError as exc:
             task.error = exc.error.model_dump(by_alias=True, mode="json", exclude_none=True)

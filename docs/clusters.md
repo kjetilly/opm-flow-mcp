@@ -1,6 +1,6 @@
 # Jobs and clusters
 
-The job tools (`list_queues`, `submit_job`, `submit_ensemble`, `job_status`,
+The job tools (`list_queues`, `submit_job`, `submit_ensemble`, `job_status`, `cancel_job`,
 `list_job_output_files`) run flow through a queueing system: SLURM or LSF, on this machine or on
 a host reached with ssh. Without a `cluster` section in the
 [configuration file](configuration.md) they start the same job script with bash as a background
@@ -27,7 +27,8 @@ flowchart LR
   the server calls `subprocess` for these commands, so a test can pass any callable in its place.
 - A **submitter** ([clusters/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/clusters))
   knows one queueing system and is given a runner: `SlurmSubmitter(runner)`. Calling it submits a
-  job (`job_id = submitter(spec)`); `status()` and `queue_info()` ask the scheduler.
+  job (`job_id = submitter(spec)`); `status()` and `queue_info()` ask the scheduler, and
+  `cancel()` asks it to cancel jobs.
   `get_submitter(scheduler, runner)` picks the class by name.
 - `RemoteFiles(runner)` does file access where the jobs run (checking the deck, creating the
   output directory, listing files, reading the log): a small Python helper runs there and
@@ -58,15 +59,17 @@ code afterwards. `JobMonitor` combines it with what the scheduler reports.
 | SLURM | `squeue --me --states=all --json`, `sacct -X --json`, `scontrol show partition --json` | JSON |
 | SLURM built without the JSON plugin | `squeue -o "%i\|%T\|…"`, `sacct --parsable2 -o …`, `sinfo -o "%R\|%a\|…"` | explicit `\|`-separated fields |
 | SLURM | `sbatch --parsable` | the bare job id |
+| SLURM | `scancel <id> …` | silent when it succeeds; a line per job it could not cancel |
 | LSF | `bjobs -json -o "jobid stat exit_code …"`, `bqueues -json -o "…"` | JSON |
 | LSF | `bsub` | no structured output: the id is taken from `Job <id>` in its message; if that is missing, the job is looked up by its unique name with `bjobs -json -J <name>` |
+| LSF | `bkill <id> …` | a line per job: `Job <id> is being terminated`, or `Job <id>: <reason>` when it refuses |
 
 JSON is always tried first. Some SLURM installations are built without the JSON serializer
 (`--json` fails with `serializer_required`); the server notices this on the first query, logs it,
 and uses the delimited field form from then on. It never reads the human-readable tables.
 
-The only free text that is read is the `Job <id>` in bsub's message and `flow --help-all`;
-neither has a structured form.
+The only free text that is read is the `Job <id>` in the messages of bsub and bkill, the job ids
+in scancel's errors, and `flow --help-all`; none of them has a structured form.
 
 ## Jobs
 
@@ -78,6 +81,31 @@ after a restart.
 Deck and output paths given in a call are translated with the configured `path_map` before they
 go to the cluster, and the files `list_job_output_files` finds are translated back where the map
 covers them.
+
+## Cancelling
+
+`cancel_job` takes a job id or an ensemble id. It first asks for the jobs' states and leaves
+alone those that have already ended, then asks the scheduler to cancel the rest in one command:
+
+- **SLURM:** `scancel`. SLURM then reports the job as `CANCELLED`.
+- **LSF:** `bkill`. LSF reports a killed job as `EXIT`, the same as a failed one.
+- **No queueing system:** a local job is started with bash's job control on (`set -m`), so it is
+  a process group of its own: the job script, mpirun and flow. That group gets SIGTERM, and
+  SIGKILL if anything in it is still running 10 s later. A job whose status file says it has
+  finished is not signalled, because its process id may by then belong to another process.
+
+The time of every request the scheduler accepted is stored in the job registry
+(`cancel_requested_at`). From then on `JobMonitor` reports the job as `cancelled` whenever it
+would otherwise be `failed` or `unknown`: LSF's `EXIT`, a local job killed before it could write
+its exit code, or a job the scheduler has already forgotten. A job that completes before the
+cancel takes effect stays `completed`. An ensemble is `cancelled` when all its members have ended,
+at least one was cancelled, and none failed.
+
+The answer lists per job the state before, whether the scheduler accepted the request
+(`cancel_requested`), its message, and the state now. SLURM and LSF stop a job a few seconds
+after they accept the request, so the state may still be `running`; `job_status` with
+`timeout_seconds` waits until the job is reported as `cancelled`. Cancelling a `job_status` task
+(`tasks/cancel`) only stops the waiting, not the job.
 
 ## Errors
 
@@ -113,6 +141,5 @@ clients get the ordinary blocking call. The earlier experimental task form of pr
 ## Limitations
 
 - One host, one node per job. No job arrays: an ensemble is one job per member.
-- No cancel tool yet; use `scancel` or `bkill` with the job id.
 - The local output tools (`extract_summary`, the plots, …) need the output files on a path this
   machine can read, that is, a shared file system covered by `path_map`.

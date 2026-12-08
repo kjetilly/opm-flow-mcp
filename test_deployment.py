@@ -2,7 +2,8 @@
 is in effect on this machine, and calls every MCP tool once, running SPE1CASE1 from opm-data.
 
 Unlike the other tests it uses the real setup (your configuration file, your cluster, your flow)
-and submits real jobs: one single job and one ensemble of two members, all of them SPE1CASE1.
+and submits real jobs: one single job, one ensemble of two members and one job that it cancels,
+all of them SPE1CASE1.
 
 Run it as a script (needs only the `mcp` package, i.e. the server's own environment):
 
@@ -47,14 +48,16 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DECK = HERE.parent / "opm-data" / "spe1" / "SPE1CASE1.DATA"
-ALL_TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "output_inventory",
-             "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary", "list_queues",
-             "submit_job", "submit_ensemble", "job_status", "list_job_output_files", "flow_options"}
+ALL_TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "cancel_run",
+             "output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary",
+             "list_queues", "submit_job", "submit_ensemble", "job_status", "cancel_job", "list_job_output_files",
+             "flow_options"}
 
 
 # Tools the server does not offer when their requirement is missing, and that requirement.
 OPTIONAL_TOOLS = {
     "run_deck": "local runs are disabled in the configuration",
+    "cancel_run": "local runs are disabled in the configuration",
     **{name: "the opm Python package is not installed in the server's environment"
        for name in ("output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property",
                     "plot_summary")},
@@ -220,6 +223,27 @@ class Deployment:
         assert len(dirs) == 2, f"the two members must not share an output directory: {dirs}"
         return f"ensemble {ens['ensemble_id']}: 2 of 2 members completed, in {sorted(dirs)}"
 
+    async def cancel_run(self) -> str:
+        self.need("cancel_run")
+        r = await self.call("run_deck", deck_path=self.local_deck(), output_dir=str(Path(self.tmp) / "cancel_run"))
+        c = await self.call("cancel_run", run_id=r["run_id"])
+        if not c["cancelled"]:  # SPE1 can end before the cancel arrives
+            assert c["status"]["state"] == "completed", c
+            return "the run had already completed; nothing to cancel"
+        assert c["status"]["state"] == "cancelled" and c["process_state"] == "exited", c
+        return f"cancelled after {c['wall_time_s']} s"
+
+    async def cancel_job(self) -> str:
+        job = await self.call("submit_job", deck_path=self.deck, cores=self.cores, queue=self.queue,
+                              output_dir=self.output_dir("cancelled"))
+        c = await self.call("cancel_job", job_id=job["job_id"])
+        s = await self.call("job_status", job_id=job["job_id"], timeout_seconds=self.timeout, poll_interval_seconds=5)
+        if not c["cancel_requested"]:  # SPE1 can end before the cancel arrives
+            assert s["state"] == "completed", f"not cancelled ({c['message']}), and not completed either: {s}"
+            return f"job {job['job_id']} had already completed; nothing to cancel"
+        assert s["state"] == "cancelled", f"job {job['job_id']} is {s['state']} after cancel_job ({c}): {s}"
+        return f"job {job['job_id']} cancelled while {c['state_before']}: {c['message']}"
+
     async def unknown_job(self) -> str:
         r = await self.call("job_status", job_id="no-such-job-id")
         assert r["found"] is False and "active_jobs" in r, r
@@ -277,8 +301,10 @@ class Deployment:
         await self.step("flow_options (cluster)", lambda: self.flow_options("cluster"))
         await self.step("validate_deck", self.validate_deck)
         await self.step("run_deck, simulation_status, simulation_result", self.run_deck)
+        await self.step("run_deck, cancel_run", self.cancel_run)
         await self.step("submit_job, job_status, list_job_output_files", self.submit_job)
         await self.step("submit_ensemble, job_status", self.submit_ensemble)
+        await self.step("submit_job, cancel_job", self.cancel_job)
         await self.step("job_status with an unknown id", self.unknown_job)
         await self.step("output_inventory", self.output_inventory)
         await self.step("extract_summary", self.extract_summary)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -16,6 +18,9 @@ from .dbg_parser import parse_dbg, parse_messages, read_lines
 
 logger = logging.getLogger("opm_flow_mcp")
 
+#: Seconds flow gets to stop after SIGTERM before it is killed.
+CANCEL_GRACE_SECONDS = 10.0
+
 
 class Run:
     def __init__(self, deck: Path, output_dir: Path, cmd: list[str]):
@@ -28,6 +33,7 @@ class Run:
         self.prt_path = output_dir / f"{deck.stem}.PRT"
         self.started = time.time()
         self.ended: float | None = None
+        self.cancelled_at: float | None = None
         self._fh = open(self.stdout_path, "w")
         self.proc = subprocess.Popen(
             cmd,
@@ -53,6 +59,33 @@ class Run:
     def returncode(self) -> int | None:
         return self.proc.poll()
 
+    def _signal(self, kill: bool) -> None:
+        """SIGTERM (or SIGKILL) to flow's process group: flow was started in a session of its own,
+        so this also reaches anything flow started. Windows has no process groups to signal."""
+        if not hasattr(os, "killpg"):
+            self.proc.kill() if kill else self.proc.terminate()
+            return
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL if kill else signal.SIGTERM)
+        except ProcessLookupError:
+            pass  # already gone
+
+    def cancel(self, grace_seconds: float = CANCEL_GRACE_SECONDS) -> bool:
+        """Stop the simulation: SIGTERM, then SIGKILL if flow is still running after
+        `grace_seconds`. Returns False (and does nothing) if flow had already exited."""
+        if self.proc.poll() is not None:
+            return False
+        self.cancelled_at = time.time()
+        logger.info("run %s: cancelling flow pid=%d (SIGTERM)", self.id, self.proc.pid)
+        self._signal(kill=False)
+        try:
+            self.proc.wait(timeout=grace_seconds)
+        except subprocess.TimeoutExpired:
+            logger.warning("run %s: flow still running %g s after SIGTERM; sending SIGKILL", self.id, grace_seconds)
+            self._signal(kill=True)
+            self.proc.wait(timeout=30)
+        return True
+
     def describe(self) -> dict[str, Any]:
         rc = self.returncode
         return {
@@ -66,6 +99,7 @@ class Run:
             "process_state": "running" if rc is None else "exited",
             "return_code": rc,
             "wall_time_s": round((self.ended or time.time()) - self.started, 3),
+            "cancelled": self.cancelled_at is not None,
         }
 
 
@@ -94,9 +128,13 @@ def locate_run(arguments: dict[str, Any]) -> tuple[Run | None, Path]:
 def status_from(run: Run | None, dbg: Path) -> dict[str, Any]:
     rc = run.returncode if run else None
     running = run is not None and rc is None
+    cancelled = run is not None and run.cancelled_at is not None and not running
     if not dbg.is_file():
         if running:
             return {"state": "starting", "dbg_file": str(dbg), "process": run.describe()}  # type: ignore[union-attr]
+        if cancelled:
+            return {"state": "cancelled", "dbg_file": str(dbg), "process": run.describe(),  # type: ignore[union-attr]
+                    "note": "Cancelled with cancel_run before flow wrote its DBG file."}
         raise ToolError(f"DBG file not found: {dbg}")
 
     info = parse_dbg(dbg)
@@ -107,6 +145,8 @@ def status_from(run: Run | None, dbg: Path) -> dict[str, Any]:
         state = "dry_run_completed"
     elif running:
         state = "running" if info["main_loop_started"] else "initializing"
+    elif cancelled:
+        state = "cancelled"
     elif run is not None and rc is not None:
         state = "failed" if rc != 0 else "exited"
     elif counts:

@@ -135,6 +135,13 @@ def tool_job_status(arguments: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def tool_cancel_job(arguments: dict[str, Any]) -> dict[str, Any]:
+    job_id = str(arguments.get("job_id", "")).strip()
+    if not job_id:
+        raise ToolError("job_id is required: a job id from submit_job or an ensemble_id from submit_ensemble")
+    return get_cluster().cancel(job_id)
+
+
 def tool_list_job_output_files(arguments: dict[str, Any]) -> dict[str, Any]:
     return get_cluster().list_output_files(str(arguments.get("job_id", "")).strip())
 

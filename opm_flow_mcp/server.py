@@ -7,6 +7,7 @@ Tools:
   run_deck           - launch `flow` on a deck (in the background by default)
   simulation_status  - parse the .DBG file to report the current progress of a simulation
   simulation_result  - parse the .DBG file to extract the final results of a simulation
+  cancel_run         - stop a simulation started by run_deck
   output_inventory   - list the grid, INIT/restart arrays, report steps and summary keys
   extract_summary    - summary time series (FOPR, WBHP:PROD, ...) inline or as CSV/JSON/NPZ
   extract_cell_data  - per-cell values (PRESSURE, SWAT, PORO, ...) for cells/box/slice
@@ -20,6 +21,7 @@ local processes (packages clusters/ and runners/):
   submit_job            - submit one deck with a number of cores (one node); returns a job id
   submit_ensemble       - submit a list of decks, one job each
   job_status            - state of a job or ensemble, optionally waiting for it to finish
+  cancel_job            - cancel a job or every unfinished member of an ensemble
   list_job_output_files - files in the output directory of a job
 
 The output-file tools (results.py) read EGRID/INIT/UNRST/SMSPEC with the opm-common
@@ -124,13 +126,14 @@ def _summarize(value: Any, limit: int = 2000) -> str:
 
 INSTRUCTIONS = (
     "Tools for validating and running OPM Flow reservoir simulations. Typical workflow: "
-    "validate_deck -> run_deck -> poll simulation_status -> simulation_result. "
+    "validate_deck -> run_deck -> poll simulation_status -> simulation_result; cancel_run stops a run. "
     "To work with the output files of a finished (or running) simulation: output_inventory "
     "lists what is available, extract_summary / extract_cell_data return the numbers "
     "(or write CSV/JSON/NPZ files), plot_cell_property and plot_summary make PNG plots. "
     "Point them at a run with run_id, case_path, or deck_path (+ output_dir). "
     "Jobs (on a cluster if one is configured, see below): list_queues -> submit_job or "
-    "submit_ensemble (returns job ids) -> job_status -> list_job_output_files. "
+    "submit_ensemble (returns job ids) -> job_status -> list_job_output_files; cancel_job stops a job "
+    "or a whole ensemble. "
     "flow_options lists the command line options flow accepts."
 )
 
@@ -184,7 +187,8 @@ def _drop_none(**kwargs: Any) -> dict[str, Any]:
 def _outcome(result: dict[str, Any]) -> str:
     """Short, tool-specific summary of a result for the log line."""
     keys = ("valid", "failed_stage", "run_id", "job_id", "ensemble_id", "found", "state", "progress_percent", "complete", "return_code",
-            "num_points", "num_cells", "image_file", "output_file")
+            "cancel_requested", "num_cancel_requested", "num_points", "num_cells", "image_file",
+            "output_file")
     parts = [f"{k}={result[k]}" for k in keys if k in result and result[k] is not None]
     if isinstance(result.get("status"), dict):
         parts.append(f"status.state={result['status'].get('state')}")
@@ -293,6 +297,19 @@ async def simulation_result(
     """
     args = _drop_none(run_id=run_id, dbg_path=dbg_path, deck_path=deck_path, output_dir=output_dir)
     return await _invoke("simulation_result", simulation_tools.tool_simulation_result, args)
+
+
+@mcp.tool()
+async def cancel_run(
+    run_id: Annotated[str, Field(description="Run id returned by run_deck.")],
+) -> dict[str, Any]:
+    """Stop a simulation started by run_deck.
+
+    flow gets SIGTERM and, if it is still running 10 s later, SIGKILL. Returns the run's process
+    information and its status, which is then 'cancelled'. Output written before it stopped stays
+    in the output directory. A run that has already ended is left as it is.
+    """
+    return await _invoke("cancel_run", simulation_tools.tool_cancel_run, {"run_id": run_id})
 
 
 # ---------------------------------------------------------------------------
@@ -597,6 +614,22 @@ async def job_status(
 
 
 @mcp.tool()
+async def cancel_job(
+    job_id: Annotated[str, Field(description="Job id from submit_job, or ensemble_id from submit_ensemble "
+                                             "(cancels every member that has not ended).")],
+) -> dict[str, Any]:
+    """Cancel a submitted job, or all unfinished members of an ensemble.
+
+    Uses the scheduler's own command (scancel for SLURM, bkill for LSF); a local job's processes
+    get SIGTERM and, if they are still running 10 s later, SIGKILL. Jobs that have already ended
+    are left alone. Returns per job the state before, whether the cancellation was requested,
+    the scheduler's message and the state now. A cancelled job is reported as 'cancelled' by
+    job_status; the scheduler may need a few seconds to stop it.
+    """
+    return await _invoke("cancel_job", job_tools.tool_cancel_job, {"job_id": job_id})
+
+
+@mcp.tool()
 async def list_job_output_files(
     job_id: Annotated[str, Field(description="Job id from submit_job or submit_ensemble.")],
 ) -> dict[str, Any]:
@@ -670,7 +703,8 @@ def apply_config() -> None:
     logger.info("configuration %s: %s", config.source, mode)
     if not config.local.enabled:
         mcp.remove_tool("run_deck")
-        logger.info("local runs are disabled: tool run_deck removed")
+        mcp.remove_tool("cancel_run")
+        logger.info("local runs are disabled: tools run_deck and cancel_run removed")
 
 
 def parse_arguments(argv: list[str] | None = None) -> None:

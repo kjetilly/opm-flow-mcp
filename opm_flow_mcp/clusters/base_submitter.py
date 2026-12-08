@@ -18,6 +18,7 @@ class BaseSubmitter:
         submitter = SlurmSubmitter(runner)
         job_id = submitter(spec)
         states = submitter.status([job_id])
+        answers = submitter.cancel({job_id: job})
     """
 
     #: Name used for `scheduler` in the configuration file.
@@ -34,6 +35,14 @@ class BaseSubmitter:
 
     def status(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
         """State of the given jobs (see `job_state`). Jobs the scheduler does not know are left out."""
+        raise NotImplementedError
+
+    def cancel(self, jobs: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Ask the scheduler to cancel the given jobs (job id -> the job's registry record).
+
+        Returns, per job, {"requested": bool, "message": str}: whether the scheduler accepted the
+        request, and what it said. Raises CommandError when the scheduler could not be asked at all.
+        """
         raise NotImplementedError
 
     def queue_info(self) -> dict[str, Any] | None:

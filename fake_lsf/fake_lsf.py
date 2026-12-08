@@ -1,7 +1,7 @@
 """A dummy LSF for testing opm-flow-mcp's LSF submitter without a cluster.
 
-Provides `bsub`, `bjobs` and `bqueues` (the small scripts next to this file) that behave like
-IBM Spectrum LSF 10.1 as far as the submitter uses them:
+Provides `bsub`, `bjobs`, `bqueues` and `bkill` (the small scripts next to this file) that behave
+like IBM Spectrum LSF 10.1 as far as the submitter uses them:
 
     bsub -q Q -n N -R ... -J NAME -o LOG [-W MIN] < script
         prints "Job <id> is submitted to queue <Q>." and runs the script with bash in the
@@ -11,6 +11,10 @@ IBM Spectrum LSF 10.1 as far as the submitter uses them:
         {"JOBID":"9","ERROR":"Job <9> is not found"} and return code 255 for unknown ids.
     bqueues -json -o "field ..."
         {"COMMAND":"bqueues","QUEUES":n,"RECORDS":[...]}
+    bkill id ...
+        "Job <id> is being terminated" for each pending or running job, which ends as EXIT with
+        TERM_OWNER, and its processes are stopped; "Job <id>: Job has already finished" or
+        "Job <id>: No matching job found" (and return code 255) for the others.
 
 Without -json, bjobs and bqueues print a human-readable table, as the real ones do.
 
@@ -22,9 +26,11 @@ Environment:
                            fallback for unexpected bsub output)
 """
 
+import contextlib
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -47,6 +53,19 @@ def write_job(job: dict) -> None:
     tmp = job_file(job["JOBID"]).with_suffix(".tmp")
     tmp.write_text(json.dumps(job))
     tmp.replace(job_file(job["JOBID"]))
+
+
+def read_job(job_id: str) -> dict:
+    return json.loads(job_file(job_id).read_text())
+
+
+@contextlib.contextmanager
+def locked():
+    """Serializes the state changes of a job between its runner and bkill."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
 
 
 def read_jobs() -> list[dict]:
@@ -126,21 +145,59 @@ def bsub(args: list[str]) -> int:
 
 
 def run_job(job_id: str) -> int:
-    job = json.loads(job_file(job_id).read_text())
+    """Runs in a session of its own, so bkill can stop it and the job with one killpg."""
+    with locked():
+        job = read_job(job_id)
+        job["_pid"] = os.getpid()
+        write_job(job)
     time.sleep(float(os.environ.get("FAKE_LSF_PEND_SECONDS", "0")))
     host = os.uname().nodename
-    job.update(STAT="RUN", PEND_REASON="", EXEC_HOST=f"{job['SLOTS']}*{host}", START_TIME=stamp())
-    write_job(job)
+    with locked():
+        job = read_job(job_id)
+        if job["STAT"] != "PEND":  # killed while pending
+            return 0
+        job.update(STAT="RUN", PEND_REASON="", EXEC_HOST=f"{job['SLOTS']}*{host}", START_TIME=stamp())
+        write_job(job)
     with open(job["_log"] or os.devnull, "wb") as log:
         rc = subprocess.call(["bash", str(STATE / f"job_{job_id}.sh")], stdout=log, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL)
-    job.update(FINISH_TIME=stamp())
-    if rc == 0:
-        job.update(STAT="DONE")
-    else:
-        job.update(STAT="EXIT", EXIT_CODE=str(rc), EXIT_REASON=f"TERM_UNKNOWN: job exited with exit code {rc}")
-    write_job(job)
+    with locked():
+        job = read_job(job_id)
+        if job["STAT"] != "RUN":  # killed
+            return 0
+        job.update(FINISH_TIME=stamp())
+        if rc == 0:
+            job.update(STAT="DONE")
+        else:
+            job.update(STAT="EXIT", EXIT_CODE=str(rc), EXIT_REASON=f"TERM_UNKNOWN: job exited with exit code {rc}")
+        write_job(job)
     return 0
+
+
+def bkill(args: list[str]) -> int:
+    if not args or any(a.startswith("-") for a in args):
+        print(f"bkill: unsupported arguments {args}", file=sys.stderr)
+        return 255
+    rc = 0
+    for job_id in args:
+        with locked():
+            if not job_file(job_id).is_file():
+                print(f"Job <{job_id}>: No matching job found", file=sys.stderr)
+                rc = 255
+                continue
+            job = read_job(job_id)
+            if job["STAT"] not in ("PEND", "RUN"):
+                print(f"Job <{job_id}>: Job has already finished", file=sys.stderr)
+                rc = 255
+                continue
+            job.update(STAT="EXIT", EXIT_CODE="130", EXIT_REASON="TERM_OWNER: job killed by owner",
+                       PEND_REASON="", FINISH_TIME=stamp())
+            write_job(job)
+            if job.get("_pid"):
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(job["_pid"], signal.SIGTERM)
+        print(f"Job <{job_id}> is being terminated")
+    return rc
 
 
 def table(records: list[dict], fields: list[str]) -> None:
@@ -208,7 +265,7 @@ def main() -> int:
     command, args = sys.argv[1], sys.argv[2:]
     if command == "_run":
         return run_job(args[0])
-    return {"bsub": bsub, "bjobs": bjobs, "bqueues": bqueues}[command](args)
+    return {"bsub": bsub, "bjobs": bjobs, "bqueues": bqueues, "bkill": bkill}[command](args)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ described in the [documentation](docs/index.md).
 | `run_deck` | Runs `flow` in the background and returns a `run_id` straight away. Pass `wait=true` to block until it finishes. Optional: `output_dir`, `extra_args`. |
 | `simulation_status` | Reads the `.DBG` file and returns the state (`starting`/`initializing`/`running`/`completed`/`failed`), the current day and date, the report step and the progress in %. |
 | `simulation_result` | Reads the `.DBG` file and returns the last well report (production, injection and cumulative tables per field/group/well), the end-of-run statistics (timesteps, iterations, timings) and the error summary. |
+| `cancel_run` | Stops a `run_deck` run: SIGTERM to flow, SIGKILL if it is still running 10 s later. Its state becomes `cancelled`; the output written so far stays. |
 | `output_inventory` | Lists what the output files hold: unit system, grid dimensions (and whether the model is 2D), INIT arrays, restart report steps with dates, the cell arrays in the last restart step, wells with their connections, and summary keys (filter with `summary_pattern`, e.g. `W*:PROD`). |
 | `extract_summary` | Returns summary time series (`FOPR`, `WBHP:*`, …, wildcards allowed) with days, dates, units and min/max/mean/first/last. `report_steps_only` keeps only report steps. `output_file` writes a `.csv`, `.json` or `.npz` table. |
 | `extract_cell_data` | Returns per-cell values of restart arrays (`PRESSURE`, `SWAT`, `SGAS`, `RS`, …) or INIT arrays (`PORO`, `PERMX`, `DEPTH`, …) as rows of `I, J, K, ACTIVE_INDEX, X, Y, DEPTH, <arrays>`. Select `cells`, a `box` or a `slice_axis`/`slice_index`; take one `report_step`, a list, or `"all"`. `SOIL` is derived from `SWAT`/`SGAS` when it isn't stored. `output_file` writes `.csv`, `.json` or `.npz`. |
@@ -37,6 +38,7 @@ described in the [documentation](docs/index.md).
 | `submit_job` | Submits one deck to SLURM or LSF (or starts it as a local process) with `cores` MPI processes on one node. Returns the `job_id` and the full job configuration. |
 | `submit_ensemble` | Submits a list of decks, one job each, and returns an `ensemble_id` and the `job_ids`. Members that cannot be submitted are listed under `failures`; the rest still go in. |
 | `job_status` | State of a job or ensemble (`pending`/`running`/`completed`/`failed`/`cancelled`/`unknown`), exit code, scheduler reason, and the job log when it did not end well. `timeout_seconds` waits for the job to finish. An unknown id returns `found=false` and the jobs that are still active. |
+| `cancel_job` | Cancels a job, or every unfinished member of an ensemble, with `scancel` (SLURM), `bkill` (LSF), or SIGTERM and then SIGKILL to a local job's processes. Jobs that already ended are left alone. Returns per job the state before, whether the scheduler accepted the request, its message, and the state now. |
 | `list_job_output_files` | Lists the files in a job's output directory with sizes and times, as cluster paths and, where the path map covers them, as local paths. |
 
 `simulation_status` and `simulation_result` find a run by `run_id`, by `dbg_path`, or by
@@ -193,7 +195,7 @@ of these wins:
 |---|---|---|
 | true (or no file) | absent | Everything runs on this machine. `submit_job`/`submit_ensemble` start background processes in a pseudo-queue `local`. |
 | true | present | `run_deck` runs here; `submit_job`/`submit_ensemble` go to the cluster. |
-| false | present | Cluster only: `run_deck` is not offered. |
+| false | present | Cluster only: `run_deck` and `cancel_run` are not offered. |
 
 `list_queues` shows which file is in use and which of these modes applies. Every key, the
 environment variables (`OPM_FLOW_BINARY`, `OPM_OPMI_BINARY`, `OPM_MCP_WORKDIR`,
@@ -202,10 +204,9 @@ Each tool call is logged to `logs/opm_flow_mcp.log` in the data directory.
 
 ## Limitations
 
-- There is no tool to cancel a run or a job yet: use `kill <pid>` with the `pid` that `run_deck`
-  returned, or `scancel`/`bkill` with the job id.
 - `run_id`s are forgotten when the server restarts, but the runs keep going; follow them with
-  `dbg_path` or `deck_path`. Job ids are kept.
+  `dbg_path` or `deck_path`. Job ids are kept. A run from before a restart can't be cancelled
+  with `cancel_run`: use `kill` with the `pid` that `run_deck` returned.
 - The output tools read unified, unformatted output (`EGRID`, `INIT`, `UNRST`,
   `SMSPEC`/`UNSMRY` or `ESMRY`), not formatted or separate restart files or LGRs.
 - Cluster jobs run on one node each, on one host. To use the output tools on a job's results, its

@@ -222,8 +222,10 @@ class Cluster:
             finished = all(j["finished"] for j in jobs)
             if not finished:
                 state = "running" if counts.get("running") else "pending"
+            elif counts.get("completed") == len(jobs):
+                state = "completed"
             else:
-                state = "completed" if counts.get("completed") == len(jobs) else "failed"
+                state = "failed" if counts.get("failed") else "cancelled"
             return {"found": True, "ensemble_id": job_id, "state": state, "finished": finished,
                     "state_counts": counts, "jobs": jobs}
         return {
@@ -236,6 +238,53 @@ class Cluster:
             "active_jobs": self.monitor.active(),
             "known_job_ids": sorted(self.registry.ids()),
         }
+
+    # -- cancelling --
+
+    def cancel(self, job_id: str) -> dict[str, Any]:
+        """Cancel a job, or every member of an ensemble that has not ended yet. Jobs that already
+        ended are left alone. A job cancelled here is reported as cancelled from then on, also
+        where the scheduler calls it failed (LSF) or forgets it."""
+        if job_id in self.registry:
+            ids = [job_id]
+        else:
+            ids = self.registry.members(job_id)
+            if not ids:
+                active = [j["job_id"] for j in self.monitor.active()]
+                raise JobError(f"Unknown job or ensemble id {job_id!r}: it was not submitted through this server "
+                               f"(target {self.config.target}). Jobs from this server that are still pending or "
+                               f"running: {active or 'none'}")
+        before = self.monitor.statuses(ids)
+        open_jobs = {j: self.registry[j] for j in ids if before[j]["state"] not in FINAL_STATES}
+        answers = self.submitter.cancel(open_jobs) if open_jobs else {}
+        requested_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        for j, answer in answers.items():
+            if answer["requested"]:
+                self.registry.update(j, cancel_requested_at=requested_at)
+                logger.info("job %s: cancel requested (%s)", j, answer["message"])
+            else:
+                logger.warning("job %s: not cancelled: %s", j, answer["message"])
+        after = self.monitor.statuses(ids)
+
+        jobs = []
+        for j in ids:
+            answer = answers.get(j) or {"requested": False,
+                                        "message": f"Not cancelled: the job had already ended ({before[j]['state']})."}
+            jobs.append({"job_id": j, "state_before": before[j]["state"], "cancel_requested": answer["requested"],
+                         "message": answer["message"], "state": after[j]["state"],
+                         "finished": after[j]["state"] in FINAL_STATES})
+        requested = [j for j in jobs if j["cancel_requested"]]
+        if not requested:
+            note = "Nothing was cancelled, see message."
+        elif all(j["finished"] for j in requested):
+            note = "Cancelled."
+        else:
+            note = ("The scheduler accepted the request; the job is reported as cancelled once it has stopped, "
+                    "usually within seconds. job_status with timeout_seconds waits for that.")
+        if job_id in self.registry:
+            return {**jobs[0], "note": note}
+        return {"ensemble_id": job_id, "num_jobs": len(jobs), "num_cancel_requested": len(requested),
+                "jobs": jobs, "note": note}
 
     # -- output files --
 

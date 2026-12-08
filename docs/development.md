@@ -42,8 +42,8 @@ uv run pytest -s
 ```
 
 [test_opm_flow_mcp.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_opm_flow_mcp.py)
-starts the server as a stdio subprocess with the SDK's `Client` and calls the nine simulation and
-output tools. It runs `SPE1CASE1.DATA` from `../opm-data` and a broken copy of it (with
+starts the server as a stdio subprocess with the SDK's `Client` and calls the simulation and
+output tools (`cancel_run` is tested in test_cluster.py). It runs `SPE1CASE1.DATA` from `../opm-data` and a broken copy of it (with
 `EQLDIMSWRONG`, written to a temp directory), then extracts and plots its output. It also plots
 `PERMX` on a dry run of the 2D corner-point cross-section `spe10model1/SPE10_MODEL1_CP.DATA`
 (100×1×20).
@@ -66,8 +66,10 @@ The other test files:
 - [test_cluster.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_cluster.py) covers
   the job tools. LSF is tested against a dummy LSF in
   [fake_lsf/](https://github.com/kjetilly/opm-flow-mcp/tree/main/fake_lsf) (`bsub`, `bjobs`,
-  `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without
-  ssh. The SLURM test needs a real host and is skipped unless you name one:
+  `bqueues`, `bkill` that run the job with bash and answer in LSF's JSON), on this machine and
+  without ssh. `cancel_run` and `cancel_job` are tested with a stand-in flow that sleeps until it
+  is stopped, so the test can check that the process is really gone. The SLURM test needs a real
+  host and is skipped unless you name one:
 
   ```sh
   OPM_MCP_TEST_SLURM_HOST=pilatusslurm uv run pytest -s test_cluster.py -k slurm
@@ -81,7 +83,7 @@ between this machine and the cluster.
 [test_deployment.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_deployment.py) tests
 the real setup: it starts the server the way a client does (through `scripts/launch.py`), with
 your configuration, and calls every MCP tool once on SPE1CASE1 from opm-data. It submits real
-jobs: one single job and an ensemble of two. Run it as a script with the server's Python (it
+jobs: one single job, an ensemble of two, and one job that it cancels right away. Run it as a script with the server's Python (it
 needs only the `mcp` package), or with pytest, where it is skipped unless asked for:
 
 ```sh

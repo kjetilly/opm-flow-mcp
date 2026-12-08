@@ -1,6 +1,6 @@
 # Simulations on this machine
 
-`validate_deck`, `run_deck`, `simulation_status`, `simulation_result` and the output tools
+`validate_deck`, `run_deck`, `simulation_status`, `simulation_result`, `cancel_run` and the output tools
 (`output_inventory`, `extract_summary`, `extract_cell_data`, `plot_cell_property`,
 `plot_summary`) work on the machine the server runs on. The code is in
 [simulation/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/simulation),
@@ -59,6 +59,11 @@ restarts. flow is started in its own session (`start_new_session=True`), so a ru
 after the server exits; `simulation_status` can then still follow it through `dbg_path` or
 `deck_path`.
 
+`cancel_run` stops a run: SIGTERM to flow's process group (which is flow's own session, so it
+also reaches anything flow started), and SIGKILL if flow is still running 10 s later. It waits
+for the process to end, then returns the run's status, which stays `cancelled`. The output
+written so far stays in the output directory. A run that has already ended is left as it is.
+
 ## Run states
 
 `simulation_status` works the state out each time it is called. It looks at the DBG file (does
@@ -77,9 +82,13 @@ stateDiagram-v2
     initializing --> failed: process exits rc≠0
     running --> failed: process exits rc≠0
     running --> exited: process exits rc=0 without end marker
+    starting --> cancelled: cancel_run
+    initializing --> cancelled: cancel_run
+    running --> cancelled: cancel_run
     completed --> [*]
     failed --> [*]
     exited --> [*]
+    cancelled --> [*]
 
     note right of failed
         Runs looked up by dbg_path / deck_path
@@ -137,6 +146,6 @@ the real corner-point geometry, blanks inactive cells and marks well connections
   aligned with the axes. A heavily rotated grid would need a distance-along-section axis.
 - **Restarts:** the `run_id` registry is lost when the server restarts (see
   [Running flow](#running-flow)).
-- **Cancelling:** there is no tool to cancel a run yet. Use `kill <pid>` with the `pid` that
-  `run_deck` returned.
+- **Cancelling after a restart:** `cancel_run` needs the `run_id`, which a restart forgets. Use
+  `kill <pid>` with the `pid` that `run_deck` returned.
 - **Options:** `extra_args` takes flow options (`--…`) only.
