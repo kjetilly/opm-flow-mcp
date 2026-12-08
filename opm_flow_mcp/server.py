@@ -677,7 +677,7 @@ def parse_arguments(argv: list[str] | None = None) -> None:
     """--config FILE on the command line does the same as OPM_MCP_CONFIG, and wins over it."""
     parser = argparse.ArgumentParser(prog="opm-flow-mcp", description="MCP server (stdio) for "
                                      "OPM Flow. Everything else is set through environment "
-                                     "variables, see the README.")
+                                     "variables, see docs/configuration.md.")
     parser.add_argument("--config", help="configuration file (JSON, see config.example.json); "
                         "wins over OPM_MCP_CONFIG")
     saved, sys.stdout = sys.stdout, sys.stderr  # stdout is the MCP channel

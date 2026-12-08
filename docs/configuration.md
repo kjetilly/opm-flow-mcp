@@ -1,0 +1,129 @@
+# Configuration
+
+The server is set up through an optional JSON configuration file and a few environment
+variables. Without either, everything runs on this machine with `flow` and `opmi` from the build
+tree next to the project or from `PATH`.
+
+## The configuration file
+
+The server reads the first of:
+
+1. `--config FILE` on the command line (of `scripts/launch.py` or of `opm-flow-mcp`),
+2. the `OPM_MCP_CONFIG` environment variable,
+3. `config.json` in the data directory (`OPM_MCP_DATA_DIR`, which the launcher sets), if there
+   is one. This is for clients that cannot pass options or environment variables to a server.
+
+`list_queues` reports which file is in use. The file is read when the server starts. A broken
+file does not stop the server: its instructions carry a warning, and every tool that needs the configuration
+reports the error in full.
+
+[config.example.json](https://github.com/kjetilly/opm-flow-mcp/blob/main/config.example.json)
+has every key. The file has two optional sections:
+
+```json
+{
+  "local": {
+    "enabled": true,
+    "flow_binary": "/usr/bin/flow"
+  },
+  "cluster": {
+    "hostname": "cluster.example.com",
+    "scheduler": "slurm",
+    "default_queue": "normal",
+    "flow_binary": "flow",
+    "setup_commands": ["module load opm-simulators"],
+    "work_dir": "/reservoir/opm_flow_mcp_runs",
+    "queues": [
+      {"name": "normal", "cores_per_node": 32, "memory_gb_per_node": 128, "max_wall_time_minutes": 2880},
+      {"name": "bigmem", "cores_per_node": 64, "submit_args": ["--account=reservoir"]}
+    ],
+    "path_map": [{"local": "H:", "remote": "/reservoir"}]
+  }
+}
+```
+
+### The `local` section
+
+`local` controls runs on the machine the server runs on.
+
+| Key | Meaning |
+|---|---|
+| `enabled` | `true` by default. With `false` only cluster runs are possible: the `run_deck` tool is not offered at all, and `flow_options` describes the cluster's flow. Needs a `cluster` section. |
+| `flow_binary` | Path of flow on this machine. Takes precedence over `OPM_FLOW_BINARY`. A relative path with a directory part, such as `flow/bin/flow`, is relative to the plugin root (the directory that holds `opm_flow_mcp/`; that is how a [bundled flow](packaging.md#bundling-flow) is found); a bare name such as `flow` is looked up on `PATH`. |
+
+### Local, cluster or both
+
+| `local.enabled` | `cluster` section | Result |
+|---|---|---|
+| true (or no file) | absent | Everything runs on this machine. `submit_job` and `submit_ensemble` also run here, as background processes in a pseudo-queue `local`. |
+| true | present | `run_deck` runs here; `submit_job` and `submit_ensemble` go to the cluster. |
+| false | present | Cluster only. |
+
+The server tells the model which of these applies: the sentence is appended to the server
+instructions the client reads at startup, and `list_queues` returns it as `mode` together with
+`cluster_configured` and `local_runs_enabled`. Without a cluster the instructions say so in
+capitals, and each `submit_job` result notes that the job ran on this machine.
+
+### The `cluster` section
+
+`cluster` describes the cluster. How the server uses it is described in
+[Jobs and clusters](clusters.md).
+
+| Key | Meaning |
+|---|---|
+| `scheduler` | `slurm`, `lsf` or `local` (no queueing system). Required. |
+| `hostname` | Host to reach with ssh. Leave it out to run the scheduler commands on this machine. One host per file. |
+| `queues` | One entry per queue/partition: `name`, `cores_per_node` (required), and optionally `memory_gb_per_node`, `max_wall_time_minutes`, `description`, `submit_args` (extra `sbatch`/`bsub` arguments). |
+| `default_queue` | Queue used when a call names none. |
+| `flow_binary` | flow on the execution host. Default `flow`. |
+| `mpi_command` | Launcher prefix for more than one core. Default `["mpirun", "-np", "{cores}"]`. |
+| `setup_commands` | Shell lines run in the job script before flow, e.g. `module load …`. |
+| `work_dir` | Where output directories go when a call gives no `output_dir`. Default: `opm_flow_mcp_runs/` next to the deck. |
+| `path_map` | Optional `{"local", "remote"}` prefixes. A deck or output path below a `local` prefix is rewritten to the `remote` one; the longest prefix wins; drive letters compare case-insensitively and `\` becomes `/`. A path that is already absolute on the server passes through. |
+| `python` | Python 3 on the execution host for the file helper. Default `python3`. |
+| `login_shell` | `true` (default): every command on the host runs as `ssh <hostname> bash -lc '<command>'`, i.e. in a bash login shell. The shell ssh starts for a command is not a login shell, and on many clusters it has neither the scheduler (`bsub`, `bqueues`, `sbatch`, …) nor the module system on its `PATH` (`ssh host bqueues` says "command not found" while `ssh host 'bash -lc "bqueues"'` works). It also makes the commands independent of the account's own shell (csh/tcsh). `false`: pass the command to the remote shell as it is. |
+| `ssh_command`, `ssh_options`, `shell_init` | ssh executable, its options (default `-o BatchMode=yes -o ConnectTimeout=15`), and a shell line run before every remote command, inside the login shell (e.g. `module load lsf`). |
+| `command_timeout_seconds` | Timeout for each scheduler/ssh command. Default 60. |
+
+ssh must work without a password prompt (key or agent); `BatchMode=yes` makes it fail at once
+otherwise.
+
+## Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `OPM_MCP_CONFIG` | The configuration file (see [above](#the-configuration-file)). `--config FILE` on the command line wins. Default: none, everything runs on this machine. |
+| `OPM_FLOW_BINARY` | The flow executable. `local.flow_binary` in the configuration file takes precedence. Default: `../build/opm-simulators/bin/flow`, relative to this project, and if that does not exist, `flow` on `PATH`. |
+| `OPM_OPMI_BINARY` | The opmi executable. Default: `../build/opm-common/bin/opmi`, and if that does not exist, `opmi` on `PATH`. |
+| `OPM_MCP_WORKDIR` | Where run directories go when `run_deck` gets no `output_dir`. Default: `$TMPDIR/opm_flow_mcp`. |
+| `OPM_MCP_DATA_DIR` | Default place for the log file, the job store and `config.json`. `scripts/launch.py` sets it to its data directory. Unset: the project directory. |
+| `OPM_MCP_LOG_FILE` | The log file. Default: `logs/opm_flow_mcp.log` in the data directory. It rotates at 10 MB and keeps 5 old files. |
+| `OPM_MCP_LOG_LEVEL` | `INFO` by default. `DEBUG` also logs full tool results and opmi's stderr. |
+| `OPM_MCP_JOB_STORE` | Where submitted jobs are remembered. Default: `opm_flow_mcp_jobs.json` next to the log file. |
+| `OPM_PYTHON_PATH` | Where to find the `opm` Python package, as a list separated by `os.pathsep`. Default: `../build/opm-common/python`. |
+
+### How flow and opmi are found
+
+An explicitly configured path wins; a bare name in it is looked up on `PATH`. Without one, the
+server uses the build directory next to the project (`../build/opm-simulators/bin/flow`,
+`../build/opm-common/bin/opmi`), and if that does not exist, `flow` or `opmi` on `PATH`. A path
+that does not exist is kept as it is, so the error message names it.
+
+## Logging
+
+The server uses Python's standard `logging` module. It writes to the log file only, because
+stdout carries the MCP protocol. It logs:
+
+- **Each tool call:** a numbered line with the arguments, then one line with the outcome and
+  duration. Outcomes are `valid=…`, `state=… progress_percent=…`, `run_id=…` and similar.
+  Failures are logged at WARNING, and unexpected crashes with a traceback.
+- **opmi:** each run, with its exit code and duration.
+- **flow:** each start, with pid, deck, output directory and command line, and each exit, with
+  exit code, wall time and the path to flow's stdout log. Non-zero exits are logged at WARNING.
+- **The MCP SDK:** its warnings and errors.
+- **The server:** when it starts and when it shuts down, and the configuration it uses.
+
+```text
+2026-11-11 13:14:07,183 INFO    [MainThread] opm_flow_mcp: call #2 validate_deck ok after 0.065 s: valid=False failed_stage=parse_deck return_code=1
+2026-11-11 13:14:14,215 INFO    [reap-9231eec0daf5] opm_flow_mcp: run 9231eec0daf5: flow exited rc=0 after 7.03 s (stdout log: …/SPE1CASE1.flow_stdout.log)
+```

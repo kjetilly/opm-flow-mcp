@@ -1,0 +1,6 @@
+# Packages to build the documentation (docs/conf.py). The module reference also imports the
+# server, so install requirements.txt from the repository root as well.
+sphinx>=8.2
+myst-parser>=4.0
+sphinxcontrib-mermaid>=1.0
+furo>=2024.8.6
