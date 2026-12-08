@@ -181,6 +181,8 @@ flowchart TD
     F([valid = false<br/>failed_stage + errors])
 ```
 
+**Without opmi.** If the opmi executable is not found (it is not part of every flow installation, for example the Windows package), `validate_deck` falls back to a dry run of flow: `flow --enable-dry-run=true --output-mode=none --enable-ecl-output=false <deck>` (plus a temporary `--output-dir`, so nothing is created next to the deck). flow reads the deck and sets up the simulation without taking a time step. The result has `"validator": "flow dry run"` and a `note` saying so; it is valid when flow exits with 0, and otherwise `errors` holds the error paragraphs flow printed (or everything it printed, if none starts with "Error"). There are no per-stage results in this mode.
+
 ### Other ways to use it
 
 - **Debugging a deck:** have the agent validate and fix in a loop, then explain each fix.
@@ -581,7 +583,7 @@ Both files validate against the published 1.0.0 JSON Schemas. Version 1.0.0 of t
 
 ### The output tools and the `opm` package
 
-`output_inventory`, `extract_*` and `plot_*` need `opm.io.ecl` from the `opm` package. PyPI has no `opm` wheel for every Python version (none for 3.15 at the time of writing, 3.12 works); if your `python3` is such a version, start the launcher with a Python that has a wheel and run it once with `--reinstall`, or point `OPM_PYTHON_PATH` at a build tree. On macOS the `opm` wheel from PyPI links against Homebrew libraries, so it also needs `brew install cjson fmt`. On Linux the wheel is self-contained. The other tools work without it.
+`output_inventory`, `extract_*` and `plot_*` need `opm.io.ecl` from the `opm` package. When that package cannot be imported at start-up, the server does not offer these five tools at all, and its instructions tell the model that they are unavailable and why; validation, runs and jobs are unaffected. Install the package and restart the server to get them back. PyPI has no `opm` wheel for every Python version (none for 3.15 at the time of writing, 3.12 works); if your `python3` is such a version, start the launcher with a Python that has a wheel and run it once with `--reinstall`, or point `OPM_PYTHON_PATH` at a build tree. On macOS the `opm` wheel from PyPI links against Homebrew libraries, so it also needs `brew install cjson fmt`. On Linux the wheel is self-contained. The other tools work without it.
 
 ## Setup (development checkout)
 
@@ -660,11 +662,11 @@ OPM_MCP_DEPLOYMENT_TEST=1 pytest -s test_deployment.py
 | `OPM_MCP_TEST_TIMEOUT` | Seconds to wait for the jobs, pending time included. Default 900. |
 | `OPM_MCP_TEST_SERVER` | `launcher` (default) or `module` (`python -m opm_flow_mcp` with this Python). |
 
-Each step ends as PASS, FAIL (with the tool's full error text) or SKIP with the reason. Steps are skipped when the setup rules them out: `run_deck` and `validate_deck` when local runs are disabled or the deck is not on this machine, and the output tools (`output_inventory`, `extract_*`, `plot_*`) when no finished run has its files visible here, i.e. the cluster's output directory is not covered by `path_map`. The exit code is 1 if a step failed.
+Each step ends as PASS, FAIL (with the tool's full error text) or SKIP with the reason. Steps are skipped when the setup rules them out: `run_deck` and `validate_deck` when local runs are disabled or the deck is not on this machine, and the output tools (`output_inventory`, `extract_*`, `plot_*`) when the server does not offer them (no `opm` package) or when no finished run has its files visible here, i.e. the cluster's output directory is not covered by `path_map`. The exit code is 1 if a step failed.
 
 ### Unit and end-to-end tests
 
-[test_plugin.py](test_plugin.py) checks the packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all version numbers agree, and that the launcher keeps stdout clean. [test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
+[test_setup.py](test_setup.py) checks how the server adapts to what is installed: validation with a dry run of flow when opmi is missing, and no output tools without the `opm` package (flow is a stand-in script there). [test_plugin.py](test_plugin.py) checks the packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all version numbers agree, and that the launcher keeps stdout clean. [test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
 
 ```sh
 OPM_MCP_TEST_SLURM_HOST=pilatusslurm uv run pytest -s test_cluster.py -k slurm

@@ -1,10 +1,12 @@
-"""Deck validation with opmi (opm-common), which parses a deck without simulating it."""
+"""Deck validation with opmi (opm-common), which parses a deck without simulating it; without
+opmi, with a dry run of flow."""
 
 from __future__ import annotations
 
 import logging
 import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,8 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..runners import CommandError, LocalRunner
-from ..settings import opmi_binary
+from .. import settings
+from ..settings import flow_binary, opmi_binary
 from .deck import resolve_deck
 
 logger = logging.getLogger("opm_flow_mcp")
@@ -37,35 +40,118 @@ RE_OPMI_NOISE = re.compile(
 )
 
 
+# Used when opmi is not installed: flow reads the deck and sets up the simulation without
+# running it, and without writing a log or result files.
+FLOW_DRY_RUN_ARGS = ["--enable-dry-run=true", "--output-mode=none", "--enable-ecl-output=false"]
+RE_FLOW_ERROR = re.compile(r"^\s*(Error|Fatal error|Program threw an exception|terminate called)\b", re.I)
+RE_FLOW_WARNING = re.compile(r"^\s*Warning\b", re.I)
+
+
+def is_executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
 def check_opmi() -> Path:
     opmi = opmi_binary()
-    if not opmi.is_file() or not os.access(opmi, os.X_OK):
+    if not is_executable(opmi):
         raise ToolError(f"opmi executable not found or not executable: {opmi} (set OPM_OPMI_BINARY)")
     return opmi
 
 
 class DeckValidator:
-    """Runs opmi on a deck through a runner and turns its output into a structured verdict."""
+    """Runs opmi on a deck through a runner and turns its output into a structured verdict.
+    When opmi is not installed, the deck is validated with a dry run of flow instead."""
 
     def __init__(self, runner: LocalRunner | None = None) -> None:
         self._run = runner or LocalRunner()
 
     def __call__(self, deck_path: str, timeout: float = 600) -> dict[str, Any]:
-        opmi = check_opmi()
-        deck = resolve_deck(deck_path)
-        cmd = [str(opmi), str(deck)]
-        logger.info("opmi: running %s", " ".join(cmd))
+        opmi = opmi_binary()
+        if is_executable(opmi):
+            return self.with_opmi(opmi, deck_path, timeout)
+        flow = flow_binary()
+        if not is_executable(flow):
+            raise ToolError(
+                f"Cannot validate the deck: neither opmi ({opmi}; set OPM_OPMI_BINARY) nor flow ({flow}; set "
+                "OPM_FLOW_BINARY or local.flow_binary in the configuration file) was found on this machine.")
+        try:
+            local_enabled = settings.config().local.enabled
+        except Exception:  # noqa: BLE001 - a broken configuration is reported by the tools that need it
+            local_enabled = True
+        if not local_enabled:
+            raise ToolError(
+                f"Cannot validate the deck: opmi was not found ({opmi}; set OPM_OPMI_BINARY), and the "
+                "fallback, a dry run of flow on this machine, is not allowed because local runs are disabled "
+                "in the configuration (local.enabled is false).")
+        return self.with_flow(flow, opmi, deck_path, timeout)
+
+    def run(self, cmd: list[str], timeout: float, tool: str) -> Any:
+        logger.info("%s: running %s", tool, " ".join(cmd))
         started = time.monotonic()
         try:
             # A non-zero return code is the normal outcome for an invalid deck, not a failure.
-            proc = self._run(cmd, timeout=timeout, check=False, what="validate the deck with opmi")
+            proc = self._run(cmd, timeout=timeout, check=False, what=f"validate the deck with {tool}")
         except CommandError as exc:
-            logger.warning("opmi: %s", exc.explanation)
+            logger.warning("%s: %s", tool, exc.explanation)
             raise ToolError(str(exc)) from exc
-        logger.info("opmi: exited rc=%d after %.2f s", proc.returncode, time.monotonic() - started)
+        logger.info("%s: exited rc=%d after %.2f s", tool, proc.returncode, time.monotonic() - started)
         if proc.stderr.strip():
-            logger.debug("opmi stderr: %s", proc.stderr.strip())
+            logger.debug("%s stderr: %s", tool, proc.stderr.strip())
+        return proc
+
+    def with_opmi(self, opmi: Path, deck_path: str, timeout: float) -> dict[str, Any]:
+        deck = resolve_deck(deck_path)
+        cmd = [str(opmi), str(deck)]
+        proc = self.run(cmd, timeout, "opmi")
         return self.verdict(deck, cmd, proc.returncode, proc.stdout, proc.stderr)
+
+    def with_flow(self, flow: Path, opmi: Path, deck_path: str, timeout: float) -> dict[str, Any]:
+        deck = resolve_deck(deck_path)
+        # flow creates its output directory even when it writes nothing: keep that away from the deck.
+        with tempfile.TemporaryDirectory(prefix="opm_flow_mcp_validate_") as scratch:
+            cmd = [str(flow), *FLOW_DRY_RUN_ARGS, f"--output-dir={scratch}", str(deck)]
+            proc = self.run(cmd, timeout, "flow dry run")
+        result = self.flow_verdict(deck, cmd, proc.returncode, proc.stdout, proc.stderr)
+        result["note"] = (f"opmi was not found ({opmi}), so the deck was validated with a dry run of flow "
+                          "(the deck is read and the simulation is set up, but no time step is taken).")
+        return result
+
+    @staticmethod
+    def flow_verdict(deck: Path, cmd: list[str], returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
+        """flow has no stage markers: the deck is valid if the dry run exits with 0. Error
+        messages are the paragraphs that start with "Error"; if flow failed without one, all it
+        printed is reported."""
+        errors: list[str] = []
+        warnings: list[str] = []
+        current: list[str] | None = None
+        for line in (stderr + "\n" + stdout).splitlines():
+            if RE_FLOW_ERROR.match(line):
+                current = [line.strip()]
+                errors.append(current[0])
+            elif current is not None and line.strip() and not RE_FLOW_WARNING.match(line):
+                current.append(line.strip())  # continuation lines (file, line number, reason)
+                errors[-1] = "\n".join(current)
+            else:
+                current = None
+                if RE_FLOW_WARNING.match(line):
+                    warnings.append(line.strip())
+        errors = list(dict.fromkeys(errors))  # flow may print the same error on both streams
+        if returncode != 0 and not errors:
+            printed = "\n".join(part.strip() for part in (stderr, stdout) if part.strip())
+            errors.append(printed[-4000:] or f"flow exited with return code {returncode} and printed nothing")
+        valid = returncode == 0
+        return {
+            "valid": valid,
+            "validator": "flow dry run",
+            "deck": str(deck),
+            "return_code": returncode,
+            "errors": errors if not valid else [],
+            "log_messages": warnings + (errors if valid else []),
+            "stages_completed": ["flow_dry_run"] if valid else [],
+            "failed_stage": None if valid else "flow_dry_run",
+            "timings_s": {},
+            "command": cmd,
+        }
 
     @staticmethod
     def verdict(deck: Path, cmd: list[str], returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
@@ -95,6 +181,7 @@ class DeckValidator:
         valid = returncode == 0 and last_stage == "complete"
         result: dict[str, Any] = {
             "valid": valid,
+            "validator": "opmi",
             "deck": str(deck),
             "return_code": returncode,
             "errors": errors,

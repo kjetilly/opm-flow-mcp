@@ -29,8 +29,8 @@ Settings (environment variables, all optional):
 
 Each step is reported as PASS, FAIL or SKIP with the reason; a step is skipped when the setup
 makes it impossible (for example run_deck when local runs are disabled, or the output tools when
-the output files of the cluster are not visible from this machine, or when opmi or the opm
-Python package is not installed here). The full error text of a
+the output files of the cluster are not visible from this machine, or when the opm Python
+package is not installed, in which case the server does not offer the output tools). The full error text of a
 failing tool is printed. The exit code is 1 if any step failed.
 """
 
@@ -52,10 +52,12 @@ ALL_TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_resul
              "submit_job", "submit_ensemble", "job_status", "list_job_output_files", "flow_options"}
 
 
-# Errors that mean an optional part is not installed here, not that the deployment is broken.
-NOT_INSTALLED = {
-    "opmi executable not found": "opmi (deck validation)",
-    "Could not import the opm-common Python bindings": "the opm Python package (output tools)",
+# Tools the server does not offer when their requirement is missing, and that requirement.
+OPTIONAL_TOOLS = {
+    "run_deck": "local runs are disabled in the configuration",
+    **{name: "the opm Python package is not installed in the server's environment"
+       for name in ("output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property",
+                    "plot_summary")},
 }
 
 
@@ -92,9 +94,8 @@ class Deployment:
         result = await self.client.call_tool(name, arguments)
         text = "\n".join(c.text for c in result.content if getattr(c, "type", "") == "text")
         if result.is_error:
-            for marker, what in NOT_INSTALLED.items():
-                if marker in text:
-                    raise Skip(f"{what} is not installed on this machine. The tool said: {text}")
+            if "neither opmi" in text:
+                raise Skip(f"neither opmi nor flow is installed on this machine. The tool said: {text}")
             raise ToolFailed(f"{name}({arguments}) failed:\n{text}")
         data = result.structured_content
         if isinstance(data, dict) and set(data) == {"result"}:
@@ -119,7 +120,7 @@ class Deployment:
 
     def need(self, tool: str) -> None:
         if tool not in self.tools:
-            raise Skip(f"the server does not offer {tool} (local runs are disabled in the configuration)")
+            raise Skip(f"the server does not offer {tool} ({OPTIONAL_TOOLS.get(tool, 'unknown reason')})")
 
     def output_dir(self, leaf: str) -> str | None:
         if not self.output_base:
@@ -138,7 +139,7 @@ class Deployment:
         unknown = self.tools - ALL_TOOLS
         assert not unknown, f"tools this test does not know (add them here): {sorted(unknown)}"
         missing = ALL_TOOLS - self.tools
-        assert missing <= {"run_deck"}, f"tools missing from the server: {sorted(missing)}"
+        assert missing <= set(OPTIONAL_TOOLS), f"tools missing from the server: {sorted(missing - set(OPTIONAL_TOOLS))}"
         return (f"protocol {self.client.protocol_version}, {len(self.tools)} tools"
                 + (f"; not offered: {sorted(missing)}" if missing else ""))
 
@@ -165,7 +166,7 @@ class Deployment:
     async def validate_deck(self) -> str:
         r = await self.call("validate_deck", deck_path=self.local_deck())
         assert r["valid"] is True, r
-        return f"valid, stages {r.get('stages_completed')}"
+        return f"valid, checked with {r.get('validator')}, stages {r.get('stages_completed')}"
 
     async def run_deck(self) -> str:
         self.need("run_deck")
@@ -231,18 +232,21 @@ class Deployment:
         return self.case
 
     async def output_inventory(self) -> str:
+        self.need("output_inventory")
         inv = await self.call("output_inventory", **self.finished_case())
         assert inv["grid"]["dims"] == [10, 10, 3], inv["grid"]
         return (f"from {self.case_origin}: grid {inv['grid']['dims']}, "
                 f"{len(inv['restart']['report_steps'])} restart steps, {inv['summary']['num_keys']} summary keys")
 
     async def extract_summary(self) -> str:
+        self.need("extract_summary")
         r = await self.call("extract_summary", keys=["FOPR", "WBHP:*"], report_steps_only=True,
                             **self.finished_case())
         assert "FOPR" in r["keys"] and r["num_points"] > 0, r
         return f"{r['keys']}, {r['num_points']} points, last FOPR {r['stats']['FOPR']['last']}"
 
     async def extract_cell_data(self) -> str:
+        self.need("extract_cell_data")
         r = await self.call("extract_cell_data", arrays=["PRESSURE", "PORO"], cells=[[1, 1, 1], [10, 10, 3]],
                             **self.finished_case())
         rows = [dict(zip(r["columns"], row)) for row in r["rows"]]
@@ -250,6 +254,7 @@ class Deployment:
         return f"PRESSURE(1,1,1) = {rows[0]['PRESSURE']} {r['arrays']['PRESSURE'].get('unit', '')}"
 
     async def plot(self, tool: str, **arguments: Any) -> str:
+        self.need(tool)
         png = str(Path(self.tmp) / f"{tool}.png")
         result = await self.call(tool, output_file=png, include_image=True, **arguments, **self.finished_case())
         images = [c for c in result.content if c.type == "image"]
@@ -288,6 +293,9 @@ class Deployment:
             first = (detail.strip().splitlines() or [""])[0]
             print(f"{status:4s}  {name}" + (f"  -  {first[:120]}" if status != "PASS" else ""))
         never = sorted(self.tools - self.called)
+        absent = sorted(ALL_TOOLS - self.tools)
+        if absent:
+            print("tools the server does not offer: " + "; ".join(f"{t} ({OPTIONAL_TOOLS[t]})" for t in absent))
         if never:
             print(f"tools never called (their step was skipped or an earlier step failed): {never}")
         counts = {s: sum(1 for r in self.results if r[1] == s) for s in ("PASS", "FAIL", "SKIP")}

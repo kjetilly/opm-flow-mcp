@@ -206,7 +206,8 @@ async def validate_deck(
 
     The deck is parsed and the EclipseState, Schedule and SummaryConfig are built, without
     running a simulation. Returns valid=true/false, the error message, the stage at which
-    validation failed and any log messages.
+    validation failed and any log messages. If opmi is not installed, the deck is validated
+    with a dry run of flow instead (`validator` in the result says which one was used).
     """
     args = _drop_none(deck_path=deck_path, timeout_seconds=timeout_seconds)
     return await _invoke("validate_deck", simulation_tools.tool_validate_deck, args)
@@ -605,21 +606,43 @@ async def flow_options(
     return await _invoke("flow_options", job_tools.tool_flow_options, args)
 
 
+OUTPUT_TOOLS = ("output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary")
+
+
+def withdraw_output_tools() -> str:
+    """The output tools read the result files with the opm Python package (opm.io.ecl). Without
+    it they are not offered at all, instead of failing on every call. Returns the sentence to add
+    to the instructions ("" when the package is there)."""
+    try:
+        results.opm_ecl()
+    except ToolError as exc:
+        for name in OUTPUT_TOOLS:
+            mcp.remove_tool(name)
+        logger.warning("output tools %s removed: %s", list(OUTPUT_TOOLS), exc)
+        print(f"[opm-flow-mcp] output tools not available: {exc}", file=sys.stderr, flush=True)
+        return (" THE OUTPUT TOOLS ARE NOT AVAILABLE in this installation (" + ", ".join(OUTPUT_TOOLS)
+                + "): the opm Python package (opm.io.ecl), which reads the result files, is not installed "
+                "in the server's Python environment. Simulations can still be validated, run and monitored.")
+    return ""
+
+
 def apply_config() -> None:
-    """Shape the server to the configuration before it starts answering: tell the model where
-    simulations can run, and withdraw the tools that the configuration switches off."""
+    """Shape the server to the installation and the configuration before it starts answering:
+    tell the model where simulations can run, and withdraw the tools that cannot work or that
+    the configuration switches off."""
+    instructions = INSTRUCTIONS + withdraw_output_tools()
     try:
         config = settings.config()
     except ConfigError as exc:
-        # Keep every tool; those that need the configuration report this error in full.
+        # Keep the other tools; those that need the configuration report this error in full.
         logger.error("configuration problem: %s", exc)
         print(f"[opm-flow-mcp] configuration problem: {exc}", file=sys.stderr, flush=True)
         mcp._lowlevel_server.instructions = (
-            INSTRUCTIONS + f" WARNING: the server's configuration file is broken, so running simulations "
+            instructions + f" WARNING: the server's configuration file is broken, so running simulations "
             f"will fail until the user fixes it: {exc}")
         return
     mode = config.describe_mode()
-    mcp._lowlevel_server.instructions = INSTRUCTIONS + " " + mode
+    mcp._lowlevel_server.instructions = instructions + " " + mode
     logger.info("configuration %s: %s", config.source, mode)
     if not config.local.enabled:
         mcp.remove_tool("run_deck")
