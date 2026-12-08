@@ -409,6 +409,15 @@ MCP's *stdio transport* is very simple. Each message is one line of UTF-8 JSON i
 
 ### Lifecycle of a session
 
+The server follows MCP protocol revision **2026-07-28**. That revision has no `initialize` handshake. Every request carries its own envelope in `params._meta`: the protocol version (`io.modelcontextprotocol/protocolVersion`), the client's capabilities (`io.modelcontextprotocol/clientCapabilities`) and, optionally, the client's name and version (`io.modelcontextprotocol/clientInfo`). A client finds out what the server supports with `server/discover`, which it may send first. On stdio, a client that also speaks older revisions should send it first, and fall back to `initialize` only if the reply is not a modern one.
+
+The server answers both kinds of client. The client's first request decides the era of the connection, for as long as the process runs:
+
+- A request that carries the 2026-07-28 envelope opens a 2026-07-28 connection. A later `initialize` on it is refused with `-32022` (unsupported protocol version), naming the versions served.
+- `initialize` opens a 2025-11-25 connection with the usual handshake, even if the client proposes `2026-07-28`, because that revision has no `initialize`. Requests that carry the envelope are then refused.
+
+On a 2026-07-28 connection, a request whose envelope lacks a required key is refused with `-32602`. A protocol version the server does not know is refused with `-32022`, with `{"supported": [...], "requested": ...}` as the error data. The checks are in [test_protocol.py](test_protocol.py).
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -419,11 +428,10 @@ sequenceDiagram
 
     Note over CC,Srv: 1. Startup: when Claude Code starts (or on /mcp reconnect)
     CC->>Srv: spawn: uv run --directory … opm-flow-mcp
-    CC->>Srv: initialize {protocolVersion, clientInfo, capabilities}
-    Srv-->>CC: {serverInfo, capabilities.tools, instructions}
-    CC->>Srv: notifications/initialized
-    CC->>Srv: tools/list
-    Srv-->>CC: 4 tools with description + inputSchema + outputSchema
+    CC->>Srv: server/discover {_meta: protocolVersion, clientInfo, clientCapabilities}
+    Srv-->>CC: {supportedVersions, capabilities.tools, instructions, _meta.serverInfo}
+    CC->>Srv: tools/list {_meta: …}
+    Srv-->>CC: the tools with description + inputSchema + outputSchema
     CC->>Model: tool definitions added to the model's context<br/>(mcp__opm-flow__validate_deck, …)
 
     Note over Model,Bin: 2. A tool call: repeated as often as the model wants
@@ -442,24 +450,29 @@ sequenceDiagram
 
 ### The actual messages
 
-These messages were recorded from this server, with long values shortened. The handshake:
+These messages were recorded from this server, with long values shortened. Opening a 2026-07-28 connection:
 
 ```jsonc
-// Claude Code → server
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"…"}}}
-// server → Claude Code
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"opm-flow","version":"0.2.0"},
-  "capabilities":{"tools":{"listChanged":false}, …},
-  "instructions":"Tools for validating and running OPM Flow reservoir simulations. Typical workflow: validate_deck -> run_deck -> poll simulation_status -> simulation_result."}}
-// Claude Code → server (notification, no reply)
-{"jsonrpc":"2.0","method":"notifications/initialized"}
+// client → server
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{
+  "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+  "io.modelcontextprotocol/clientInfo":{"name":"…","version":"…"},
+  "io.modelcontextprotocol/clientCapabilities":{}}}}
+// server → client
+{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],
+  "capabilities":{"tools":{"listChanged":false},"extensions":{"io.modelcontextprotocol/tasks":{}}},
+  "instructions":"Tools for validating and running OPM Flow reservoir simulations. Typical workflow: validate_deck -> run_deck -> poll simulation_status -> simulation_result. …",
+  "ttlMs":0,"cacheScope":"private",
+  "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"opm-flow","version":"1.0.0"}}}}
 ```
 
-Tool discovery. The SDK builds `description` and `inputSchema` from the Python function's docstring and its type hints (`Annotated[..., Field(description=...)]`):
+The capabilities name only what the server offers. `tools.listChanged` is `false` because the tool list is settled before the first request and never changes while the server runs. So the server does not serve `subscriptions/listen`, the 2026-07-28 channel for change notifications. It has no prompts or resources: `prompts/*` and `resources/*` answer "Method not found". A 2025-11-25 client opens with `initialize` instead and gets `{"protocolVersion":"2025-11-25","serverInfo":{…},"capabilities":{"tools":{"listChanged":false}},"instructions":"…"}`, then sends `notifications/initialized`.
+
+Tool discovery. The SDK builds `description` and `inputSchema` from the Python function's docstring and its type hints (`Annotated[..., Field(description=...)]`). Every 2026-07-28 request carries the same `_meta` envelope as `server/discover`, shortened to `{…}` below. Every result carries `resultType` and the `serverInfo` stamp in its `_meta`:
 
 ```jsonc
-{"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":2,"result":{"tools":[
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{…}}}
+{"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"private","tools":[
   {"name":"validate_deck",
    "description":"Validate an OPM Flow / ECLIPSE .DATA deck with the opmi tool from opm-common. …",
    "inputSchema":{"type":"object","required":["deck_path"],
@@ -686,7 +699,7 @@ Each step ends as PASS, FAIL (with the tool's full error text) or SKIP with the 
 
 ### Unit and end-to-end tests
 
-[test_setup.py](test_setup.py) checks how the server adapts to what is installed: validation with a dry run of flow when opmi is missing, and no output tools without the `opm` package (flow is a stand-in script there). [test_plugin.py](test_plugin.py) checks the packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all version numbers agree, that the launcher keeps stdout clean, that it runs a bundled plugin without installing anything (and restores the mode of bundled executables), and that `package-for-dist.py` checks the `mcp.json` it is given and bundles a flow folder with the configuration pointed at it. [test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
+[test_protocol.py](test_protocol.py) checks how a connection opens, with raw JSON lines over stdio: `server/discover` and the per-request envelope of protocol 2026-07-28, the capabilities advertised, the `-32602`/`-32022` refusals, and the 2025-11-25 `initialize` handshake for older clients. [test_setup.py](test_setup.py) checks how the server adapts to what is installed: validation with a dry run of flow when opmi is missing, and no output tools without the `opm` package (flow is a stand-in script there). [test_plugin.py](test_plugin.py) checks the packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all version numbers agree, that the launcher keeps stdout clean, that it runs a bundled plugin without installing anything (and restores the mode of bundled executables), and that `package-for-dist.py` checks the `mcp.json` it is given and bundles a flow folder with the configuration pointed at it. [test_cluster.py](test_cluster.py) covers the job tools. LSF is tested against a dummy LSF in [fake_lsf/](fake_lsf/) (`bsub`, `bjobs`, `bqueues` that run the job with bash and answer in LSF's JSON), on this machine and without ssh. The SLURM test needs a real host and is skipped unless you name one:
 
 ```sh
 OPM_MCP_TEST_SLURM_HOST=pilatusslurm uv run pytest -s test_cluster.py -k slurm

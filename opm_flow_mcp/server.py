@@ -139,7 +139,29 @@ mcp = MCPServer(
     version=SERVER_VERSION,
     instructions=INSTRUCTIONS,
     extensions=[TasksExtension(task_tools={"job_status"})],
+    # Protocol 2026-07-28 delivers change notifications only on subscriptions/listen streams,
+    # and server/discover derives every listChanged flag (and resources.subscribe) from whether
+    # that method is served. The tool list is settled before the first request (apply_config)
+    # and never changes afterwards, so there is nothing to notify: not serving the method makes
+    # server/discover say listChanged: false instead of promising notifications.
+    subscriptions=False,
 )
+
+# Methods of features this server does not offer. MCPServer always serves them (with empty
+# lists), which makes both server/discover (2026-07-28) and the initialize result (2025-11-25)
+# advertise the prompts and resources capabilities. The schema says a capability is present only
+# if the server offers that feature, so the methods are withdrawn and answer "Method not found".
+UNOFFERED_METHODS = ("prompts/list", "prompts/get", "resources/list", "resources/read",
+                     "resources/templates/list", "resources/subscribe", "resources/unsubscribe")
+
+
+def withdraw_unoffered_methods() -> None:
+    handlers = mcp._lowlevel_server._request_handlers  # no public API to unregister a method
+    for method in UNOFFERED_METHODS:
+        handlers.pop(method, None)
+
+
+withdraw_unoffered_methods()
 
 RunLocator = Annotated[str | None, Field(description="Run id returned by run_deck.")]
 DbgPath = Annotated[str | None, Field(description="Path to a .DBG file (alternative to run_id).")]
