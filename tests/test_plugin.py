@@ -306,6 +306,79 @@ def test_package_for_dist_bundles_flow(tmp_path: Path) -> None:
         dist.find_flow(folder)
 
 
+def test_package_for_dist_bundles_the_ssh_config(tmp_path: Path, monkeypatch) -> None:
+    """cluster.ssh_config: the file is copied into the plugin as ssh_config and the bundled
+    configuration points at it, relative to the plugin root. A relative path is looked up in the
+    checkout (ROOT), as the server running from it would."""
+    import pytest
+
+    dist = load_module("package_for_dist", ROOT / "scripts" / "package-for-dist.py")
+    source = tmp_path / "cluster_ssh_config"
+    source.write_text("Host cluster\n    User me\n")
+    stage = tmp_path / "plugin"
+    stage.mkdir()
+
+    assert dist.stage_ssh_config({}, stage) is None
+    assert dist.stage_ssh_config({"cluster": {"hostname": "cluster"}}, stage) is None
+    assert not (stage / "ssh_config").exists()
+    config = {"cluster": {"hostname": "cluster", "ssh_config": str(source)}}
+    assert dist.stage_ssh_config(config, stage) == (str(source), str(source))
+    assert config == {"cluster": {"hostname": "cluster", "ssh_config": "ssh_config"}}
+    assert (stage / "ssh_config").read_text() == "Host cluster\n    User me\n"
+
+    monkeypatch.setattr(dist, "ROOT", tmp_path)
+    config = {"cluster": {"ssh_config": "cluster_ssh_config"}}
+    assert dist.stage_ssh_config(config, stage) == ("cluster_ssh_config", str(source))
+    with pytest.raises(dist.BuildError, match="no file .*missing.* relative to"):
+        dist.stage_ssh_config({"cluster": {"ssh_config": "missing"}}, stage)
+    with pytest.raises(dist.BuildError, match="must be the path of an ssh configuration file"):
+        dist.stage_ssh_config({"cluster": {"ssh_config": ""}}, stage)
+
+
+def test_packaged_ssh_config_is_read_from_the_plugin(tmp_path: Path) -> None:
+    """End to end: the zip holds ssh_config, and the server unpacked from it reads the bundled
+    configuration with ssh_config resolved inside the plugin, and passes it to ssh as -F."""
+    import zipfile
+
+    mcp = {"mcpServers": {"opm-flow": {"type": "stdio", "command": "python3", "args": [
+        "${PLUGIN_ROOT}/scripts/launch.py", "--config", "${PLUGIN_ROOT}/site.json",
+        "--data-dir", "${PLUGIN_DATA}"]}}}
+    (tmp_path / "mcp.json").write_text(json.dumps(mcp))
+    ssh_config = tmp_path / "my_ssh_config"
+    ssh_config.write_text("Host cluster\n    HostName login.example.org\n")
+    config = {"local": {"enabled": True}, "cluster": {
+        "hostname": "cluster", "scheduler": "slurm", "ssh_config": str(ssh_config),
+        "queues": [{"name": "q", "cores_per_node": 4}]}}
+    (tmp_path / "site.json").write_text(json.dumps(config))
+    output = tmp_path / "plugin.zip"
+
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "package-for-dist.py"),
+                        str(tmp_path / "mcp.json"), str(tmp_path / "site.json"), "-o", str(output)],
+                       capture_output=True, text=True, timeout=120, check=False)
+    assert r.returncode == 0, r.stderr
+    assert f"ssh config: ssh_config (from {ssh_config})" in r.stdout
+    unpacked = tmp_path / "unpacked"
+    with zipfile.ZipFile(output) as archive:
+        assert archive.read("ssh_config") == ssh_config.read_bytes()
+        bundled = json.loads(archive.read("site.json"))
+        archive.extractall(unpacked)
+    assert bundled["cluster"]["ssh_config"] == "ssh_config"
+    assert {k: v for k, v in bundled["cluster"].items() if k != "ssh_config"} == {
+        k: v for k, v in config["cluster"].items() if k != "ssh_config"}
+
+    ssh_config.unlink()  # the plugin must not need the original
+    code = ("import json, sys; from opm_flow_mcp.clusters import Cluster; "
+            "from opm_flow_mcp.server_config import ServerConfig; "
+            "c = ServerConfig.from_file('site.json').cluster; "
+            "print(json.dumps([c.ssh_config, Cluster(c).runner.wrap(['squeue'])]))")
+    r = subprocess.run([sys.executable, "-c", code], cwd=unpacked, capture_output=True, text=True,
+                       timeout=60, check=False)
+    assert r.returncode == 0, r.stderr
+    resolved, command = json.loads(r.stdout)
+    assert Path(resolved) == (unpacked / "ssh_config").resolve()
+    assert command[:3] == ["ssh", "-F", resolved]
+
+
 def test_launcher_restores_executables(tmp_path: Path, monkeypatch) -> None:
     import os
 

@@ -214,8 +214,9 @@ of these wins:
   runs only.
 - `cluster` describes one cluster: the `scheduler` (`slurm`, `lsf` or `local`), the `hostname` to
   reach with ssh (leave it out to run the scheduler commands here), the `queues`, the commands to
-  run before flow, and a `path_map` from local paths to cluster paths. ssh must work without a
-  password prompt (key or agent).
+  run before flow, a `path_map` from local paths to cluster paths and, optionally, an
+  `ssh_config` file that is passed to ssh as `-F` (and bundled into the plugin by
+  `package-for-dist.py`). ssh must work without a password prompt (key or agent).
 
 | `local.enabled` | `cluster` section | Result |
 |---|---|---|

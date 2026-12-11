@@ -9,6 +9,10 @@ from typing import Any
 from .path_map import PathMap, PathMapping
 
 SCHEDULERS = ("slurm", "lsf", "local")
+# The plugin root: the directory that holds opm_flow_mcp/ (the project directory in a checkout).
+# A relative ssh_config is taken relative to it, as a relative local.flow_binary is
+# (settings.plugin_relative), which is where package-for-dist.py puts the bundled copy.
+PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 
 
 class ConfigError(Exception):
@@ -47,6 +51,7 @@ class ClusterConfig:
     python: str | None = None
     ssh_command: str | None = None
     ssh_options: list[str] | None = None
+    ssh_config: str | None = None
     shell_init: str | None = None
     login_shell: bool = True
     setup_commands: list[str] = field(default_factory=list)
@@ -90,7 +95,7 @@ class ClusterConfig:
 
 _TOP_KEYS = {
     "hostname", "scheduler", "queues", "default_queue", "flow_binary", "mpi_command", "python", "ssh_command",
-    "ssh_options", "shell_init", "login_shell", "setup_commands", "work_dir", "command_timeout_seconds", "path_map",
+    "ssh_options", "ssh_config", "shell_init", "login_shell", "setup_commands", "work_dir", "command_timeout_seconds", "path_map",
 }
 _QUEUE_KEYS = {"name", "cores_per_node", "memory_gb_per_node", "max_wall_time_minutes", "description", "submit_args"}
 
@@ -109,6 +114,20 @@ class _Parser:
         self.expect(isinstance(value, list) and all(isinstance(v, str) for v in value),
                     f"{key!r} must be a list of strings, got {value!r}")
         return list(value)
+
+    def ssh_config(self, value: Any) -> str:
+        """The ssh configuration file for `ssh -F`, as an absolute path. A relative path is
+        relative to the plugin root; the file must exist (ssh would otherwise fail with return
+        code 255, which reads like a failed connection)."""
+        self.expect(isinstance(value, str) and value.strip() != "",
+                    f"'ssh_config' must be the path of an ssh configuration file, got {value!r}")
+        path = Path(value.strip()).expanduser()
+        if not path.is_absolute():
+            path = PLUGIN_ROOT / path
+        self.expect(path.is_file(), f"'ssh_config' is {value!r}, but there is no file {path}"
+                    + ("" if Path(value.strip()).expanduser().is_absolute()
+                       else f" (a relative path is relative to the plugin root {PLUGIN_ROOT})"))
+        return str(path)
 
     def queue(self, q: Any, where: str, names: list[str]) -> Queue:
         self.expect(isinstance(q, dict), f"{where} must be an object")
@@ -160,6 +179,8 @@ class _Parser:
         for key in ("mpi_command", "ssh_options", "setup_commands"):
             if data.get(key) is not None:
                 setattr(config, key, self.str_list(data[key], key))
+        if data.get("ssh_config") is not None:
+            config.ssh_config = self.ssh_config(data["ssh_config"])
         if data.get("login_shell") is not None:
             self.expect(isinstance(data["login_shell"], bool), "'login_shell' must be true or false")
             config.login_shell = data["login_shell"]

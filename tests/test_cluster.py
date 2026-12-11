@@ -875,6 +875,42 @@ def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
     assert error["return_code"] == 127 and "login_shell" in error["explanation"], error
 
 
+def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
+    """cluster.ssh_config is given to ssh as -F <file>; a relative path is relative to the plugin
+    root (where package-for-dist.py puts the bundled copy), and the file must exist."""
+    from opm_flow_mcp.clusters.cluster_config import PLUGIN_ROOT
+
+    assert (PLUGIN_ROOT / "opm_flow_mcp").is_dir()
+    ssh_config = tmp_path / "ssh_config"
+    ssh_config.write_text("Host computecluster\n    HostName login.example.org\n")
+    data = {"scheduler": "slurm", "hostname": "computecluster", "queues": [{"name": "q", "cores_per_node": 4}]}
+
+    cluster = Cluster(ClusterConfig.from_dict({**data, "ssh_config": f" {ssh_config} "}, "test"))
+    assert cluster.config.ssh_config == str(ssh_config)
+    assert cluster.runner.wrap(["squeue"]) == [
+        "ssh", "-F", str(ssh_config), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "computecluster",
+        "bash -lc squeue"]
+    cluster.runner.login_shell = False
+    assert cluster.runner.wrap(["squeue"])[:3] == ["ssh", "-F", str(ssh_config)]
+    assert str(ssh_config) in cluster.runner.hint(255)
+    # Without ssh_config there is no -F, and ssh reads ~/.ssh/config as usual.
+    assert "-F" not in Cluster(ClusterConfig.from_dict(data, "test")).runner.wrap(["squeue"])
+
+    # A relative path (here the README of the checkout) is taken relative to the plugin root.
+    relative = ClusterConfig.from_dict({**data, "ssh_config": "README.md"}, "test")
+    assert relative.ssh_config == str(PLUGIN_ROOT / "README.md")
+    with pytest.raises(ConfigError, match="relative to the plugin root"):
+        ClusterConfig.from_dict({**data, "ssh_config": "no_such_ssh_config"}, "test")
+    with pytest.raises(ConfigError, match="there is no file"):
+        ClusterConfig.from_dict({**data, "ssh_config": str(tmp_path / "missing")}, "test")
+    for bad in ("", "  ", 7, ["-F", "x"]):
+        with pytest.raises(ConfigError, match="'ssh_config' must be the path"):
+            ClusterConfig.from_dict({**data, "ssh_config": bad}, "test")
+    # It belongs to the cluster section of the server's configuration file.
+    server = ServerConfig.from_dict({"cluster": {**data, "ssh_config": str(ssh_config)}}, "test")
+    assert server.cluster.ssh_config == str(ssh_config)
+
+
 def test_command_input_keeps_unix_line_endings() -> None:
     """A job script goes to bsub/sbatch on stdin and must arrive with "\\n" line endings, also
     from Windows, where text-mode pipes turn them into "\\r\\n" ("/bin/bash^M: bad interpreter")."""

@@ -136,6 +136,17 @@ suite-sparse and MPI on macOS; an installation made relocatable (RPATH `$ORIGIN`
 server uses the bundled flow, by asking it for flow's options, and reports whether flow runs on
 the build machine.
 
+### Bundling the ssh configuration
+
+When the configuration file has `cluster.ssh_config`, the ssh configuration file it names is
+copied into the plugin as `ssh_config`, and `cluster.ssh_config` in the bundled copy of the
+configuration file is set to `"ssh_config"`, which the server resolves against the plugin root
+and passes to ssh as `-F`. The file is looked up as a server running from the checkout would: an
+absolute path (or `~/...`) as it is, a relative path relative to the checkout. The script stops
+if the file does not exist. Only that one file is bundled: files it refers to, such as an
+`IdentityFile` or an `Include`, are read on the machine that runs the plugin, so keys stay with
+their users and never go into the zip.
+
 ## The output readers: `opm` and `resdata`
 
 `output_inventory`, `extract_*` and `plot_*` need a reader of the output files (see

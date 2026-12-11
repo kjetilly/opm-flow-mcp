@@ -20,6 +20,11 @@ that a client such as Claude or Codex can install as it is. It holds:
     flow/                    with --flow DIR: a copy of DIR. local.flow_binary in the bundled
                              configuration file is set to the flow executable in it, relative to
                              the plugin root (flow/bin/flow), which is how the server reads it
+    ssh_config               when CONFIG_JSON has cluster.ssh_config: a copy of the ssh
+                             configuration file it names (a relative path is relative to this
+                             checkout, the plugin root of the server that runs from it). The
+                             server passes it to ssh as -F; cluster.ssh_config in the bundled
+                             configuration file is set to "ssh_config", relative to the plugin root
     site-packages/           with --bundle-packages: requirements.txt and, where pip finds a wheel,
                              requirements-<reader>.txt, installed
     bundle.json              with --bundle-packages: what site-packages/ was built for (Python
@@ -87,6 +92,7 @@ NO_OUTPUT_TOOLS = "THE OUTPUT TOOLS ARE NOT AVAILABLE"
 OUTPUT_TOOLS_REASON = "[opm-flow-mcp] output tools not available"
 FLOW_DIR = "flow"  # where --flow DIR goes in the plugin
 FLOW_NAMES = ("flow", "flow.exe")
+SSH_CONFIG = "ssh_config"  # where the file of cluster.ssh_config goes in the plugin
 # Shared libraries from here come with the operating system.
 SYSTEM_LIBRARY_DIRS = {"darwin": ("/usr/lib/", "/System/"),
                        "linux": ("/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/")}
@@ -280,6 +286,31 @@ def bundle_config(config: dict, flow: str) -> str | None:
     previous = local.get("flow_binary")
     local["flow_binary"] = flow
     return previous
+
+
+def stage_ssh_config(config: dict, stage: Path) -> tuple[str, str] | None:
+    """Copy the ssh configuration file that cluster.ssh_config names into the plugin as
+    ssh_config, and point cluster.ssh_config at that copy, relative to the plugin root (which is
+    how the server reads it). The file is found as the server in this checkout would find it: a
+    relative path is relative to ROOT. Returns the old value and the file copied, or None when
+    the configuration has no ssh_config."""
+    cluster = config.get("cluster")
+    if not isinstance(cluster, dict) or cluster.get("ssh_config") is None:
+        return None
+    value = cluster["ssh_config"]
+    if not isinstance(value, str) or not value.strip():
+        raise BuildError(f"\"cluster.ssh_config\" in the configuration file must be the path of an "
+                         f"ssh configuration file, not {value!r}")
+    source = Path(value.strip()).expanduser()
+    if not source.is_absolute():
+        source = ROOT / source
+    if not source.is_file():
+        raise BuildError(f"\"cluster.ssh_config\" in the configuration file is {value!r}, but there is "
+                         f"no file {source} (a relative path is relative to {ROOT}, the plugin root "
+                         f"of a server that runs from this checkout)")
+    shutil.copyfile(source, stage / SSH_CONFIG)
+    cluster["ssh_config"] = SSH_CONFIG
+    return value, str(source)
 
 
 def output_reader(config: dict, path: Path, launch: ModuleType) -> str:
@@ -512,7 +543,7 @@ def build(args: argparse.Namespace) -> None:
     servers = mcp_servers(mcp, args.mcp_json)
     config = read_json(args.config, "server configuration")
     reader = output_reader(config, args.config, launch)
-    reserved = {*(name.split("/")[0] for name in COPIED), "mcp.json", PACKAGE, FLOW_DIR,
+    reserved = {*(name.split("/")[0] for name in COPIED), "mcp.json", PACKAGE, FLOW_DIR, SSH_CONFIG,
                 launch.BUNDLE_MANIFEST.name, launch.BUNDLED_PACKAGES.name}
     if args.config.name in reserved:
         raise BuildError(f"the configuration file cannot be called {args.config.name!r} (the plugin "
@@ -531,30 +562,37 @@ def build(args: argparse.Namespace) -> None:
         stage = work / "plugin"
         stage.mkdir()
         stage_sources(stage, args.mcp_json)
-        flow, executables, local_runs, flow_lines = None, [], True, []
-        if args.flow is None:
-            shutil.copyfile(args.config, stage / args.config.name)
-        else:
+        flow, executables, local_runs, bundled_lines = None, [], True, []
+        if args.flow is not None:
             folder = args.flow.expanduser().resolve()
             if not folder.is_dir():
                 raise BuildError(f"--flow {args.flow}: not a folder")
             say(f"copying {folder} to {FLOW_DIR}/")
             flow, executables = stage_flow(folder, stage)
             previous = bundle_config(config, flow)
-            (stage / args.config.name).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
             flow_size = sum(f.stat().st_size for f in (stage / FLOW_DIR).rglob("*") if f.is_file())
-            flow_lines.append(f"flow: {flow} ({flow_size / 2**20:.0f} MiB from {folder}); "
-                              f"local.flow_binary in {args.config.name} was {previous!r}, is {flow!r}")
+            bundled_lines.append(f"flow: {flow} ({flow_size / 2**20:.0f} MiB from {folder}); "
+                                 f"local.flow_binary in {args.config.name} was {previous!r}, "
+                                 f"is {flow!r}")
             local_runs = config["local"].get("enabled", True) is not False
             if not local_runs:
-                flow_lines.append("NOTE: local.enabled is false, so the bundled flow only serves "
-                                  "validate_deck when opmi is missing")
+                bundled_lines.append("NOTE: local.enabled is false, so the bundled flow only "
+                                     "serves validate_deck when opmi is missing")
             foreign = foreign_libraries(stage / flow, stage / FLOW_DIR)
             if foreign:
-                flow_lines.append(f"WARNING: flow loads {len(foreign)} shared libraries from outside "
-                                  f"{FLOW_DIR}/ and the system's own directories; every machine that "
-                                  f"uses the plugin needs them at the same place:")
-                flow_lines += [f"    {library}" for library in foreign]
+                bundled_lines.append(f"WARNING: flow loads {len(foreign)} shared libraries from "
+                                     f"outside {FLOW_DIR}/ and the system's own directories; every "
+                                     f"machine that uses the plugin needs them at the same place:")
+                bundled_lines += [f"    {library}" for library in foreign]
+        ssh = stage_ssh_config(config, stage)
+        if ssh is not None:
+            say(f"copying {ssh[1]} to {SSH_CONFIG}")
+            bundled_lines.append(f"ssh config: {SSH_CONFIG} (from {ssh[1]}); cluster.ssh_config "
+                                 f"in {args.config.name} was {ssh[0]!r}, is {SSH_CONFIG!r}")
+        if flow is None and ssh is None:
+            shutil.copyfile(args.config, stage / args.config.name)
+        else:  # with the paths changed to the bundled files
+            (stage / args.config.name).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         check_references(servers, stage, args.config.name)
         manifest = {"name": plugin["name"], "version": plugin["version"],
                     "built": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
@@ -595,7 +633,7 @@ def build(args: argparse.Namespace) -> None:
     for requirement in missing:
         print(f"  NOT bundled: {requirement} (the packages of the output reader {reader!r} could not "
               f"all be installed for this Python and platform)")
-    for line in flow_lines:
+    for line in bundled_lines:
         print(f"  {line}")
     for note in notes:
         print(f"  {note}")

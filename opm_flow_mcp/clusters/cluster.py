@@ -36,8 +36,8 @@ class Cluster:
         self.config = config
         self.runner = runner or get_runner(
             config.hostname, timeout=config.command_timeout_seconds, python=config.python,
-            ssh_command=config.ssh_command, ssh_options=config.ssh_options, shell_init=config.shell_init,
-            login_shell=config.login_shell)
+            ssh_command=config.ssh_command, ssh_options=config.ssh_options, ssh_config=config.ssh_config,
+            shell_init=config.shell_init, login_shell=config.login_shell)
         self.submitter = submitter or get_submitter(config.scheduler, self.runner)
         self.files = RemoteFiles(self.runner)
         self.registry = JobRegistry(config.target, store)
@@ -68,6 +68,8 @@ class Cluster:
             "flow_binary": config.flow_binary,
             "path_map": config.path_map.describe(),
         }
+        if config.ssh_config:
+            result["ssh_config"] = config.ssh_config
         try:
             live = self.submitter.queue_info()
         except CommandError as exc:

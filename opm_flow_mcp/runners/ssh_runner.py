@@ -37,21 +37,30 @@ class SshRunner:
 
     BatchMode is on by default, so ssh fails at once instead of waiting for a password nobody
     can type; set up key-based login for the host.
+
+    `ssh_config` is an ssh configuration file, passed as `ssh -F <file>`. ssh then reads it
+    instead of ~/.ssh/config and /etc/ssh/ssh_config.
     """
 
     DEFAULT_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
 
     def __init__(self, runner: Callable[..., subprocess.CompletedProcess[str]], hostname: str, *,
-                 ssh_command: str = "ssh", ssh_options: list[str] | None = None, shell_init: str | None = None,
-                 login_shell: bool = True, python: str = "python3") -> None:
+                 ssh_command: str = "ssh", ssh_options: list[str] | None = None, ssh_config: str | None = None,
+                 shell_init: str | None = None, login_shell: bool = True, python: str = "python3") -> None:
         self._run = runner
         self.hostname = hostname
         self.ssh_command = ssh_command
         self.ssh_options = list(self.DEFAULT_OPTIONS if ssh_options is None else ssh_options)
+        self.ssh_config = ssh_config
         self.shell_init = shell_init
         self.login_shell = login_shell
         self.python = python
         self.where = f"through ssh on host {hostname!r}"
+
+    def ssh(self) -> list[str]:
+        """ssh and its options, up to the host name."""
+        config = ["-F", self.ssh_config] if self.ssh_config else []
+        return [self.ssh_command, *config, *self.ssh_options]
 
     def wrap(self, cmd: list[str]) -> list[str]:
         """The local command line that runs `cmd` on the host."""
@@ -59,20 +68,22 @@ class SshRunner:
             script = shlex.join(str(c) for c in cmd)
             if self.shell_init:
                 script = f"{self.shell_init}\n{script}"
-            return [self.ssh_command, *self.ssh_options, self.hostname, script]
+            return [*self.ssh(), self.hostname, script]
         script = " ".join(bash_quote(str(c)) for c in cmd)
         if self.shell_init:
             init = self.shell_init
             if "\n" in init or "\r" in init or "!" in init:
                 init = f"eval {bash_quote(init)}"
             script = f"{init}; {script}"
-        return [self.ssh_command, *self.ssh_options, self.hostname, f"bash -lc {shlex.quote(script)}"]
+        return [*self.ssh(), self.hostname, f"bash -lc {shlex.quote(script)}"]
 
     def hint(self, returncode: int) -> str:
         if returncode == 255:
+            config = (f", or a problem with the ssh configuration file {self.ssh_config} (used instead of "
+                      "~/.ssh/config)" if self.ssh_config else "")
             return (f" Return code 255 comes from ssh itself: the connection to {self.hostname!r} failed "
-                    "(host unreachable, unknown host name, or key-based login not set up; password prompts "
-                    "are disabled with BatchMode=yes). See stderr below.")
+                    f"(host unreachable, unknown host name, or key-based login not set up{config}; password "
+                    "prompts are disabled with BatchMode=yes). See stderr below.")
         if returncode == 127:
             return (f" Return code 127 means the remote shell on {self.hostname!r} did not find the command. "
                     + ("The command ran in a bash login shell (bash -lc), so it is not on the PATH that "
