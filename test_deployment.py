@@ -51,6 +51,7 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_DECK = HERE.parent / "opm-data" / "spe1" / "SPE1CASE1.DATA"
 ALL_TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "cancel_run",
              "output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary",
+             "plot_well_curves", "plot_well_placement", "plot_cell_slices", "plot_grid_3d",
              "list_queues", "submit_job", "submit_ensemble", "job_status", "cancel_job", "list_job_output_files",
              "flow_options"}
 
@@ -61,7 +62,7 @@ OPTIONAL_TOOLS = {
     "cancel_run": "local runs are disabled in the configuration",
     **{name: "the output reader is not installed in the server's environment, or output_reader is none"
        for name in ("output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property",
-                    "plot_summary")},
+                    "plot_summary", "plot_well_curves", "plot_well_placement", "plot_cell_slices", "plot_grid_3d")},
 }
 
 
@@ -313,6 +314,10 @@ class Deployment:
         await self.step("plot_summary", lambda: self.plot("plot_summary", keys=["FOPR"]))
         await self.step("plot_cell_property", lambda: self.plot(
             "plot_cell_property", array="PRESSURE", slice_axis="k", slice_index=1))
+        await self.step("plot_well_curves", lambda: self.plot("plot_well_curves"))
+        await self.step("plot_well_placement", lambda: self.plot("plot_well_placement"))
+        await self.step("plot_cell_slices", lambda: self.plot("plot_cell_slices", array="PRESSURE"))
+        await self.step("plot_grid_3d", lambda: self.plot("plot_grid_3d", array="PRESSURE"))
 
     def report(self) -> bool:
         print("\n" + "=" * 78)

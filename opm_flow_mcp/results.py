@@ -237,6 +237,7 @@ class Grid:
 # ---------------------------------------------------------------------------
 
 UNIT_SYSTEMS = {1: "METRIC", 2: "FIELD", 3: "LAB", 4: "PVT-M"}
+WELL_TYPES = {1: "producer", 2: "oil injector", 3: "water injector", 4: "gas injector"}
 _FRACTION = "fraction"
 CELL_UNITS: dict[str, dict[str, str]] = {
     "METRIC": {"PRESSURE": "bar", "RS": "sm3/sm3", "RV": "sm3/sm3", "PERMX": "mD", "PERMY": "mD",
@@ -352,13 +353,15 @@ class Results:
                         f"or INIT. Available: {available}")
 
     def wells(self, step: int) -> list[dict[str, Any]]:
-        """Well names and connection cells (1-based i, j, k) at a report step."""
+        """Well names and connection cells (1-based i, j, k) at a report step, with the well
+        type (WELL_TYPES), whether it is open and its head cell [i, j] when IWEL is there."""
         if self._rst is None or ("ZWEL", step) not in self._rst:
             return []
         ih = self._rst["INTEHEAD", step]
-        nwell, ncwmax, nzwelz, niconz = int(ih[16]), int(ih[17]), int(ih[27]), int(ih[32])
+        nwell, ncwmax, niwelz, nzwelz, niconz = (int(ih[n]) for n in (16, 17, 24, 27, 32))
         zwel = self._rst["ZWEL", step]
         icon = np.asarray(self._rst["ICON", step]) if ("ICON", step) in self._rst else np.zeros(0, int)
+        iwel = np.asarray(self._rst["IWEL", step]) if ("IWEL", step) in self._rst else np.zeros(0, int)
         out = []
         for w in range(nwell):
             conns = []
@@ -366,7 +369,13 @@ class Results:
                 base = (w * ncwmax + c) * niconz
                 if base + 3 < icon.size and icon[base] > 0:
                     conns.append([int(icon[base + 1]), int(icon[base + 2]), int(icon[base + 3])])
-            out.append({"name": zwel[w * nzwelz].strip(), "connections": conns})
+            well = {"name": zwel[w * nzwelz].strip(), "connections": conns}
+            base = w * niwelz
+            if niwelz > 10 and base + 10 < iwel.size:  # IWEL: 0, 1 head I, J; 6 type; 10 status
+                well.update(type=WELL_TYPES.get(int(iwel[base + 6]), "unknown"),
+                            open=bool(iwel[base + 10] > 0),
+                            head=[int(iwel[base]), int(iwel[base + 1])])
+            out.append(well)
         return out
 
 

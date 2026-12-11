@@ -16,7 +16,8 @@ from mcp import Client, StdioServerParameters
 from opm_flow_mcp.simulation.deck_validator import FLOW_DRY_RUN_ARGS, DeckValidator
 
 HERE = Path(__file__).resolve().parent
-OUTPUT_TOOLS = {"output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary"}
+OUTPUT_TOOLS = {"output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary",
+                "plot_well_curves", "plot_well_placement", "plot_cell_slices", "plot_grid_3d"}
 
 # What flow prints for a deck with an unknown keyword (opm-simulators 2025.10).
 FLOW_PARSE_ERROR = """

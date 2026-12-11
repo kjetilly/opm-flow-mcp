@@ -13,6 +13,10 @@ Tools:
   extract_cell_data  - per-cell values (PRESSURE, SWAT, PORO, ...) for cells/box/slice
   plot_cell_property - PNG map of a cell property on a 2D model or a 2D slice of a 3D model
   plot_summary       - PNG line plot of summary vectors
+  plot_well_curves   - PNG of well vectors, one panel per vector and one line per well
+  plot_well_placement - PNG map of the wells: heads, paths, types and status
+  plot_cell_slices   - PNG of several slices and/or report steps on one colour scale
+  plot_grid_3d       - PNG 3D view of the grid, cut by index ranges and value cutoffs
   flow_options       - the command line options flow supports (flow --help-all), locally or on the cluster
 
 Jobs through a queueing system (SLURM or LSF, on this machine or through ssh) or as plain
@@ -75,7 +79,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult, ImageContent, TextContent
 from pydantic import Field
 
-from . import readers, results, settings
+from . import plots, readers, results, settings
 from .clusters import ConfigError, JobError
 from .runners import CommandError, RemoteFileError
 from .simulation import RUNS
@@ -133,7 +137,11 @@ INSTRUCTIONS = (
     "validate_deck -> run_deck -> poll simulation_status -> simulation_result; cancel_run stops a run. "
     "To work with the output files of a finished (or running) simulation: output_inventory "
     "lists what is available, extract_summary / extract_cell_data return the numbers "
-    "(or write CSV/JSON/NPZ files), plot_cell_property and plot_summary make PNG plots. "
+    "(or write CSV/JSON/NPZ files), and the plot tools make PNG plots: plot_summary "
+    "(summary vectors), plot_well_curves (wells compared, one panel per vector), "
+    "plot_well_placement (map of the wells), plot_cell_property (one slice of a cell array), "
+    "plot_cell_slices (several slices or report steps on one colour scale) and plot_grid_3d "
+    "(3D view, cut open with a box or value cutoffs). "
     "Point them at a run with run_id, case_path, or deck_path (+ output_dir). "
     "Jobs (on a cluster if one is configured, see below): list_queues -> submit_job or "
     "submit_ensemble (returns job ids) -> job_status -> list_job_output_files; cancel_job stops a job "
@@ -317,7 +325,7 @@ async def cancel_run(
 
 
 # ---------------------------------------------------------------------------
-# Output files: inventory, data extraction and plots (see results.py)
+# Output files: inventory, data extraction and plots (see results.py and plots.py)
 # ---------------------------------------------------------------------------
 
 CasePath = Annotated[
@@ -521,6 +529,209 @@ async def plot_summary(
     return _image_result(result, png, include_image)
 
 
+Colormap = Annotated[str | None, Field(description="Matplotlib colormap name (default viridis).")]
+VMin = Annotated[float | None, Field(description="Lower colour limit (default: data minimum).")]
+VMax = Annotated[float | None, Field(description="Upper colour limit (default: data maximum).")]
+LogScale = Annotated[bool, Field(description="Logarithmic colour scale (e.g. for permeability).")]
+IncludeImage = Annotated[
+    bool, Field(description="Return the PNG in the response as well as writing it to disk.")]
+WellPatterns = Annotated[
+    list[str] | None, Field(description="Well names; wildcards allowed, e.g. [\"PROD*\", \"INJ1\"]. Default: all.")]
+PlotTitle = Annotated[str | None, Field(description="Plot title.")]
+
+
+async def _plot(tool: str, impl: Any, args: dict[str, Any], include_image: bool) -> CallToolResult:
+    result = await _invoke(tool, _plot_impl(impl), args)
+    png = result.pop("_png")
+    return _image_result(result, png, include_image)
+
+
+@mcp.tool()
+async def plot_well_curves(
+    vectors: Annotated[
+        list[str] | None,
+        Field(description="Well summary vectors without the well name, e.g. [\"WOPR\", \"WWCT\", \"WBHP\"]. "
+                          "Default: the rates WOPR, WWPR, WGPR, WWIR, WGIR and WBHP, leaving out those "
+                          "that are zero for every well."),
+    ] = None,
+    wells: WellPatterns = None,
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    report_steps_only: Annotated[bool, Field(description="Only plot values at report steps.")] = False,
+    x_axis_dates: Annotated[bool, Field(description="Use calendar dates on the x axis instead of days.")] = False,
+    log_scale: Annotated[bool, Field(description="Logarithmic y axes.")] = False,
+    output_file: Annotated[
+        str | None, Field(description="PNG path; default <output dir>/<CASE>_wells_<VECTORS>.png.")] = None,
+    title: PlotTitle = None,
+    include_image: IncludeImage = True,
+) -> CallToolResult:
+    """Plot well curves as a PNG: one panel per summary vector, one line per well.
+
+    Compares wells with each other (rates, bottom hole pressure, water cut, ...): every well
+    keeps its colour in all panels. Use plot_summary instead for arbitrary summary keys.
+    Returns the image, its file path, the units and the last value of every curve.
+    """
+    args = _drop_none(vectors=vectors, wells=wells, run_id=run_id, case_path=case_path, deck_path=deck_path,
+                      output_dir=output_dir, report_steps_only=report_steps_only, x_axis_dates=x_axis_dates,
+                      log_scale=log_scale, output_file=output_file, title=title)
+    return await _plot("plot_well_curves", plots.tool_plot_well_curves, args, include_image)
+
+
+@mcp.tool()
+async def plot_well_placement(
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    report_step: ReportStep = None,
+    wells: WellPatterns = None,
+    array: Annotated[
+        str | None,
+        Field(description="Cell array to colour the map with, e.g. PERMX, PORO, SOIL, PRESSURE "
+                          "(default: none, a plain outline of the grid)."),
+    ] = None,
+    layer: Annotated[
+        int | None,
+        Field(description="1-based layer K whose cells make up the map (default: the topmost active cell "
+                          "of each column)."),
+    ] = None,
+    colormap: Colormap = None,
+    vmin: VMin = None,
+    vmax: VMax = None,
+    log_scale: LogScale = False,
+    equal_aspect: Annotated[
+        bool | None, Field(description="True 1:1 geometry (default: yes for a map, no for a section).")] = None,
+    show_grid: Annotated[bool, Field(description="Draw cell outlines.")] = True,
+    show_labels: Annotated[bool, Field(description="Write the well names.")] = True,
+    output_file: Annotated[
+        str | None, Field(description="PNG path; default <output dir>/<CASE>_wells_<STEP>[_<ARRAY>].png.")] = None,
+    title: PlotTitle = None,
+    include_image: IncludeImage = True,
+) -> CallToolResult:
+    """Plot where the wells are, as a PNG map of the grid seen from above.
+
+    Every well with connections at the report step (default: the last) is drawn at its well
+    head, with its path through the connected cells (so deviated and horizontal wells show),
+    its name, its type (producer, water / gas / oil injector) and whether it is open or shut.
+    The map can be coloured with a cell array. For a 2D cross-section model (NY or NX equal
+    to 1) the section is drawn instead, with the wells coming down from the top. Returns the
+    image, its file path and the type, status, head cell and position of every well.
+    """
+    args = _drop_none(run_id=run_id, case_path=case_path, deck_path=deck_path, output_dir=output_dir,
+                      report_step=report_step, wells=wells, array=array, layer=layer, colormap=colormap,
+                      vmin=vmin, vmax=vmax, log_scale=log_scale, equal_aspect=equal_aspect, show_grid=show_grid,
+                      show_labels=show_labels, output_file=output_file, title=title)
+    return await _plot("plot_well_placement", plots.tool_plot_well_placement, args, include_image)
+
+
+@mcp.tool()
+async def plot_cell_slices(
+    array: Annotated[str, Field(description="Cell array to plot, e.g. PRESSURE, SWAT, SGAS, SOIL, PORO, PERMX.")],
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    slice_axis: SliceAxis = None,
+    slice_indices: Annotated[
+        list[int] | None,
+        Field(description="1-based indices of the slices along slice_axis. Default: up to six spread over "
+                          "the axis, or one slice when several report steps are given."),
+    ] = None,
+    report_step: ReportStep = None,
+    report_steps: Annotated[
+        list[int] | str | None,
+        Field(description="Several report steps (list) or \"all\", to follow a slice through time."),
+    ] = None,
+    colormap: Colormap = None,
+    vmin: VMin = None,
+    vmax: VMax = None,
+    log_scale: LogScale = False,
+    equal_aspect: Annotated[bool, Field(description="Use true 1:1 geometry instead of stretched axes.")] = False,
+    show_grid: Annotated[bool, Field(description="Draw cell outlines.")] = True,
+    show_wells: Annotated[bool, Field(description="Mark well connections that lie in each slice.")] = True,
+    columns: Annotated[int | None, Field(description="Number of panels per row.", ge=1)] = None,
+    output_file: Annotated[
+        str | None, Field(description="PNG path; default <output dir>/<CASE>_<ARRAY>_slices_<...>.png.")] = None,
+    title: PlotTitle = None,
+    include_image: IncludeImage = True,
+) -> CallToolResult:
+    """Plot several slices of a cell property in one PNG, all on the same colour scale.
+
+    Give slice_indices to compare layers or cross-sections at one report step, report_steps
+    to follow one slice through time (a flood front, a gas cap), or both for a grid of panels
+    with one row per report step and one column per slice (at most 24 panels). slice_axis is
+    'k' (maps of layers), 'j' (x-z sections) or 'i' (y-z sections), as in plot_cell_property.
+    Returns the image, its file path, and the value and colour ranges.
+    """
+    args = _drop_none(array=array, run_id=run_id, case_path=case_path, deck_path=deck_path,
+                      output_dir=output_dir, slice_axis=slice_axis, slice_indices=slice_indices,
+                      report_step=report_step, report_steps=report_steps, colormap=colormap, vmin=vmin,
+                      vmax=vmax, log_scale=log_scale, equal_aspect=equal_aspect, show_grid=show_grid,
+                      show_wells=show_wells, columns=columns, output_file=output_file, title=title)
+    return await _plot("plot_cell_slices", plots.tool_plot_cell_slices, args, include_image)
+
+
+@mcp.tool()
+async def plot_grid_3d(
+    array: Annotated[str, Field(description="Cell array to colour the cells with, e.g. PRESSURE, SOIL, PERMX.")],
+    run_id: RunLocator = None,
+    case_path: CasePath = None,
+    deck_path: DeckLocator = None,
+    output_dir: OutputDirLocator = None,
+    report_step: ReportStep = None,
+    box: Annotated[
+        list[int] | None,
+        Field(description="Only the cells in the box [i1, i2, j1, j2, k1, k2], 1-based and inclusive: cuts "
+                          "the model open."),
+    ] = None,
+    min_value: Annotated[
+        float | None, Field(description="Cutoff: only cells whose value is at least this.")] = None,
+    max_value: Annotated[
+        float | None, Field(description="Cutoff: only cells whose value is at most this.")] = None,
+    filter_array: Annotated[
+        str | None,
+        Field(description="Apply min_value / max_value to this cell array instead of to the plotted one, "
+                          "e.g. plot PRESSURE where SGAS >= 0.1."),
+    ] = None,
+    colormap: Colormap = None,
+    vmin: VMin = None,
+    vmax: VMax = None,
+    log_scale: LogScale = False,
+    elevation: Annotated[float, Field(description="Camera angle above the horizontal, in degrees.")] = 25.0,
+    azimuth: Annotated[float, Field(description="Camera rotation about the vertical axis, in degrees.")] = -60.0,
+    z_exaggeration: Annotated[
+        float | None,
+        Field(description="Vertical stretch (default: chosen so that the model is about a third as high "
+                          "as it is wide; 1 = true scale).", gt=0),
+    ] = None,
+    show_grid: Annotated[bool, Field(description="Draw cell outlines.")] = True,
+    show_wells: Annotated[bool, Field(description="Draw the wells and their names.")] = True,
+    wells: WellPatterns = None,
+    output_file: Annotated[
+        str | None, Field(description="PNG path; default <output dir>/<CASE>_<ARRAY>_<STEP>_3D.png.")] = None,
+    title: PlotTitle = None,
+    include_image: IncludeImage = True,
+) -> CallToolResult:
+    """Plot a 3D view of the grid, coloured by a cell property, as a PNG.
+
+    Shows the outer faces of the selected cells with their real corner-point geometry. Without
+    a selection that is the whole model; box cuts it open by index ranges, and min_value /
+    max_value keep only the cells in a value range (of filter_array when given), e.g. the gas
+    cap (SGAS >= 0.1) or the high-permeability bodies. Turn the view with elevation and
+    azimuth. Depth increases downwards and is stretched by z_exaggeration. Wells are drawn on
+    top of the cells. Returns the image, its file path, the number of cells shown and the view.
+    """
+    args = _drop_none(array=array, run_id=run_id, case_path=case_path, deck_path=deck_path,
+                      output_dir=output_dir, report_step=report_step, box=box, min_value=min_value,
+                      max_value=max_value, filter_array=filter_array, colormap=colormap, vmin=vmin, vmax=vmax,
+                      log_scale=log_scale, elevation=elevation, azimuth=azimuth, z_exaggeration=z_exaggeration,
+                      show_grid=show_grid, show_wells=show_wells, wells=wells, output_file=output_file,
+                      title=title)
+    return await _plot("plot_grid_3d", plots.tool_plot_grid_3d, args, include_image)
+
+
 # ---------------------------------------------------------------------------
 # Jobs on a queueing system or as local processes (see clusters/)
 # ---------------------------------------------------------------------------
@@ -667,7 +878,8 @@ async def flow_options(
     return await _invoke("flow_options", job_tools.tool_flow_options, args)
 
 
-OUTPUT_TOOLS = ("output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary")
+OUTPUT_TOOLS = ("output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary",
+                "plot_well_curves", "plot_well_placement", "plot_cell_slices", "plot_grid_3d")
 
 
 def withdraw_output_tools() -> str:

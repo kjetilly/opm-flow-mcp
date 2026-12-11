@@ -1,0 +1,23 @@
+{
+  "local": {
+    "enabled": true,
+    "flow_binary": "/Users/kjetilo/projects/opm-clean/opm/build/opm-simulators/bin/flow"
+  },
+  "cluster": {
+    "hostname": "pilatusslurm",
+    "scheduler": "slurm",
+    "default_queue": "opm",
+    "flow_binary": "/usr/bin/flow",
+    "mpi_command": ["mpirun", "-np", "{cores}"],
+    "login_shell": true,
+    "work_dir": "/home/OPM/opm_flow_mcp_runs",
+    "command_timeout_seconds": 60,
+    "queues": [
+      {
+        "name": "opm",
+        "cores_per_node": 8,
+        "description": "The only partition of the test cluster (one node, opm-slurm)"
+      }
+    ]
+  }
+}

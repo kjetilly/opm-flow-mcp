@@ -33,7 +33,8 @@ def write_wrong_deck(directory: Path) -> Path:
 
 SPE10_CP = HERE.parent / "opm-data" / "spe10model1" / "SPE10_MODEL1_CP.DATA"
 TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "output_inventory",
-         "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary"}
+         "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary",
+         "plot_well_curves", "plot_well_placement", "plot_cell_slices", "plot_grid_3d"}
 # Covered by test_cluster.py (cancelling needs a run that does not end by itself).
 LOCAL_TOOLS = {"cancel_run"}
 # Covered by test_cluster.py.
@@ -175,6 +176,42 @@ async def output_tools(client: Client, run_id: str, tmp: Path) -> None:
     m = await plot(client, "plot_summary", run_id=run_id, keys=["FOPR", "WBHP:*"])
     print("plots         :", m["image_file"])
 
+    m = await plot(client, "plot_well_curves", run_id=run_id, vectors=["WBHP", "WGIR"], x_axis_dates=True)
+    assert m["wells"] == ["INJ", "PROD"] and m["units"]["WBHP"] == "PSIA", m
+    assert set(m["last_values"]["WBHP"]) == {"INJ", "PROD"}
+    m = await plot(client, "plot_well_curves", run_id=run_id, wells=["PRO*"])
+    assert m["wells"] == ["PROD"] and "WOPR" in m["vectors"] and "WGIR" not in m["vectors"], m
+    bad = await client.call_tool("plot_well_curves", {"run_id": run_id, "wells": ["NOSUCH"]})
+    assert bad.is_error and "No well matches" in bad.content[0].text
+
+    m = await plot(client, "plot_well_placement", run_id=run_id, array="PRESSURE")
+    wells = {w["name"]: w for w in m["wells"]}
+    print("well placement:", {n: (w["type"], w["head"]) for n, w in wells.items()})
+    assert wells["PROD"]["type"] == "producer" and wells["PROD"]["head"] == [10, 10], m
+    assert wells["INJ"]["type"] == "gas injector" and wells["INJ"]["head"] == [1, 1] and wells["INJ"]["open"]
+    assert m["view"] == "x-y" and (wells["INJ"]["x"], wells["INJ"]["y"]) == (500.0, 500.0)
+
+    m = await plot(client, "plot_cell_slices", run_id=run_id, array="SGAS")
+    assert m["slice_axis"] == "k" and m["slice_indices"] == [1, 2, 3] and m["panels"] == 3, m
+    m = await plot(client, "plot_cell_slices", run_id=run_id, array="PRESSURE", slice_axis="j",
+                   slice_indices=[1, 10], report_steps=[1, -1])
+    assert m["panels"] == 4 and len(m["report_steps"]) == 2 and m["plane"] == "x-depth", m
+    assert m["color_range"] == m["value_range"]
+    bad = await client.call_tool("plot_cell_slices", {"run_id": run_id, "array": "SGAS", "report_steps": "all"})
+    assert bad.is_error and "panels" in bad.content[0].text
+
+    m = await plot(client, "plot_grid_3d", run_id=run_id, array="PRESSURE")
+    # The whole 10x10x3 box: only its outside is drawn.
+    assert m["cells_shown"] == 300 and m["faces_drawn"] == 2 * (100 + 30 + 30), m
+    assert m["wells_shown"] == ["PROD", "INJ"]
+    m = await plot(client, "plot_grid_3d", run_id=run_id, array="PORO", box=[1, 5, 1, 10, 2, 3],
+                   filter_array="SGAS", min_value=0.0, azimuth=30, z_exaggeration=20)
+    print("3D plot       :", m["cells_shown"], "cells,", m["faces_drawn"], "faces;", m["filters"])
+    assert m["cells_shown"] == 100 and m["source"] == "INIT" and m["view"]["z_exaggeration"] == 20, m
+    assert m["filters"] == ["I 1-5, J 1-10, K 2-3", "0 <= SGAS"]
+    bad = await client.call_tool("plot_grid_3d", {"run_id": run_id, "array": "SGAS", "min_value": 2})
+    assert bad.is_error and "No cells left" in bad.content[0].text
+
     # A genuinely 2D (100x1x20 corner-point cross-section) model: a dry run writes EGRID + INIT.
     r = await call(client, "run_deck", deck_path=str(SPE10_CP), output_dir=str(tmp / "spe10"), wait=True,
                    extra_args=["--enable-dry-run=true"])
@@ -184,6 +221,12 @@ async def output_tools(client: Client, run_id: str, tmp: Path) -> None:
     print("2D plot       :", m["note"], m["cells_plotted"], "cells")
     assert m["slice"] == {"axis": "j", "index": 1, "plane": "x-depth"} and m["cells_plotted"] == 2000
     assert m["source"] == "INIT"
+    m = await plot(client, "plot_cell_slices", deck_path=str(SPE10_CP), output_dir=str(tmp / "spe10"),
+                   array="PORO")
+    assert m["slice_axis"] == "j" and m["slice_indices"] == [1] and m["panels"] == 1, m
+    m = await plot(client, "plot_grid_3d", deck_path=str(SPE10_CP), output_dir=str(tmp / "spe10"),
+                   array="PERMX", log_scale=True, min_value=100)
+    assert 0 < m["cells_shown"] < 2000 and m["wells_shown"] == [], m
 
 
 def check_log(log_file: Path) -> None:

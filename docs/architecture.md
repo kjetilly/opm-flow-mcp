@@ -68,7 +68,8 @@ flowchart LR
   reads the binary output files through
   [readers.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/readers.py), with
   `opm.io.ecl` or resdata as `output_reader` in the configuration says, and draws plots with
-  matplotlib.
+  matplotlib. [plots.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/plots.py)
+  has the well, multi-slice and 3D plots.
 - **Jobs.** The job tools go through `Cluster`, which is described in [Jobs and clusters](clusters.md).
 
 At start-up `main()` reads the command line and the configuration, sets up logging, and shapes
@@ -153,6 +154,7 @@ opm_flow_mcp/
   settings.py            paths taken from environment variables and the configuration file
   server_config.py       ServerConfig: the "local" and "cluster" sections of the configuration file
   results.py             reading EGRID/INIT/UNRST/SMSPEC, extraction, plots
+  plots.py               well curves, well placement, several slices, 3D view
   runners/               how commands are executed
     local_runner.py        LocalRunner (subprocess.run)
     ssh_runner.py          SshRunner (ssh <hostname> command)

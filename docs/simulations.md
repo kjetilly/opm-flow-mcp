@@ -2,7 +2,7 @@
 
 `validate_deck`, `run_deck`, `simulation_status`, `simulation_result`, `cancel_run` and the output tools
 (`output_inventory`, `extract_summary`, `extract_cell_data`, `plot_cell_property`,
-`plot_summary`) work on the machine the server runs on. The code is in
+`plot_summary`, `plot_well_curves`, `plot_well_placement`, `plot_cell_slices`, `plot_grid_3d`) work on the machine the server runs on. The code is in
 [simulation/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/simulation),
 [tools/simulation_tools.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/tools/simulation_tools.py)
 and [results.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/results.py).
@@ -125,7 +125,7 @@ object API (no pyplot state, so the tools are thread-safe).
 With `"opm"`, the `opm` package is looked for in this order: the directories in
 `OPM_PYTHON_PATH` (default `../build/opm-common/python`, the build tree next to this project),
 then an installed `opm` package. With `"resdata"`, it is the installed `resdata` package. When
-the reader cannot be imported at start-up, the server does not offer the five output tools at
+the reader cannot be imported at start-up, the server does not offer the output tools at
 all, and its instructions tell the model that they are unavailable and why. Validation, runs and
 jobs are unaffected. resdata reads summaries from `SMSPEC`/`UNSMRY` only, not from `ESMRY`.
 
@@ -141,6 +141,27 @@ Larger results need `output_file`, so a full-field extraction doesn't flood the 
 and a slice otherwise: `k` is a map of a layer, `j` an x–z section and `i` a y–z section. It uses
 the real corner-point geometry, blanks inactive cells and marks well connections.
 
+Four more plots are in
+[plots.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/plots.py):
+
+- `plot_well_curves` compares wells: one panel per well vector (`WOPR`, `WWCT`, `WBHP`, …) and
+  one line per well, in the same colour in every panel. `wells` takes wildcards. Without
+  `vectors` it draws `WOPR`, `WWPR`, `WGPR`, `WWIR`, `WGIR` and `WBHP`, leaving out those that
+  are zero for every well.
+- `plot_well_placement` is a map of the wells at a report step. A well is drawn at its head,
+  with its path through the connected cells, its name, its type (from `IWEL` in the restart
+  file: producer, water, gas or oil injector) and whether it is open (filled marker) or shut
+  (hollow). `array` colours the map with a cell property, taken from `layer` or else from the
+  topmost active cell of each column. A 2D cross-section model is drawn as its section, with the
+  wells coming down from above.
+- `plot_cell_slices` draws up to 24 slices on one colour scale: `slice_indices` for several
+  layers or sections, `report_steps` for one slice through time, or both (one row per report
+  step, one column per slice). Without `slice_indices` it spreads up to six slices over the axis.
+- `plot_grid_3d` draws the outer faces of the selected cells in 3D. `box` selects index ranges,
+  `min_value` and `max_value` a value range of the plotted array or of `filter_array`. Depth
+  points down and is stretched by `z_exaggeration` (by default until the model is about a third
+  as high as it is wide). `elevation` and `azimuth` turn the camera.
+
 ## Limitations
 
 - **Results from the log:** `simulation_result` returns the last well report from the DBG file.
@@ -151,6 +172,10 @@ the real corner-point geometry, blanks inactive cells and marks well connections
   files (`.X0001`) or LGRs. `MAPAXES` is ignored, so coordinates are in the grid's local system.
 - **Plot slices:** `j` and `i` sections use x or y as the horizontal axis, which suits grids
   aligned with the axes. A heavily rotated grid would need a distance-along-section axis.
+- **3D plots:** `plot_grid_3d` is drawn with matplotlib, which sorts whole faces by distance
+  instead of hiding surfaces exactly. Faces can overlap wrongly in places, and wells are always
+  drawn on top of the cells. It refuses more than 100 000 visible faces; narrow the selection
+  with `box` or the cutoffs.
 - **Restarts:** the `run_id` registry is lost when the server restarts (see
   [Running flow](#running-flow)).
 - **Cancelling after a restart:** `cancel_run` needs the `run_id`, which a restart forgets. Use

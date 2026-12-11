@@ -33,6 +33,10 @@ described in the [documentation](docs/index.md).
 | `extract_cell_data` | Returns per-cell values of restart arrays (`PRESSURE`, `SWAT`, `SGAS`, `RS`, …) or INIT arrays (`PORO`, `PERMX`, `DEPTH`, …) as rows of `I, J, K, ACTIVE_INDEX, X, Y, DEPTH, <arrays>`. Select `cells`, a `box` or a `slice_axis`/`slice_index`; take one `report_step`, a list, or `"all"`. `SOIL` is derived from `SWAT`/`SGAS` when it isn't stored. `output_file` writes `.csv`, `.json` or `.npz`. |
 | `plot_cell_property` | Draws a cell array as a PNG: the whole model if it is 2D (detected from the dimension that is 1), or a slice of a 3D model (`k` = map of a layer, `j` = x–z section, `i` = y–z section). Uses the real corner-point geometry, blanks inactive cells, marks well connections, and supports `log_scale`, `vmin`/`vmax`, `colormap` and `equal_aspect`. Returns the image and the file path. |
 | `plot_summary` | Plots summary vectors as a PNG, one panel per unit, against days or dates. |
+| `plot_well_curves` | Compares wells in a PNG: one panel per well vector (`WOPR`, `WWCT`, `WBHP`, …), one line per well, each well in the same colour throughout. `wells` takes wildcards; without `vectors` it shows the rates and BHP that are not zero everywhere. |
+| `plot_well_placement` | Draws a PNG map of the wells at a report step: well heads, paths through the connected cells (deviated and horizontal wells show), names, type (producer, water/gas/oil injector) and open or shut. `array` colours the map with a cell property (`layer`, or the top active cell of each column). A 2D cross-section model is drawn as its section. |
+| `plot_cell_slices` | Draws several slices of a cell array in one PNG on a shared colour scale: `slice_indices` compares layers or sections, `report_steps` follows one slice through time, both give a grid of panels (rows = report steps). |
+| `plot_grid_3d` | Draws a 3D view of the grid coloured by a cell array, with the real corner-point geometry. `box` cuts the model open by index ranges; `min_value`/`max_value` keep the cells in a value range (of `filter_array` if given, e.g. pressure where `SGAS >= 0.1`). `elevation`, `azimuth` and `z_exaggeration` set the view; wells are drawn with their names. |
 | `flow_options` | Runs `flow --help-all` and returns every option with its type, default and description. `where="local"` asks the flow on this machine, `where="cluster"` the one jobs run with. `pattern` filters. |
 | `list_queues` | Lists the configured queues with cores per node, memory and wall time limits, plus what the scheduler reports about each. |
 | `submit_job` | Submits one deck to SLURM or LSF (or starts it as a local process) with `cores` MPI processes on one node. Returns the `job_id` and the full job configuration. |
@@ -132,7 +136,7 @@ numpy and matplotlib. Which package is `output_reader` in the [configuration fil
 | `"none"` | nothing: the output tools are not offered | nothing more than `requirements.txt` |
 
 The launcher installs the three packages together, and none of them if it cannot install all.
-If it cannot, the server leaves these five tools out and tells the model why; everything else
+If it cannot, the server leaves these tools out and tells the model why; everything else
 works. PyPI has no `opm` wheel for every Python version (3.12 works, 3.15 had none at the time of
 writing), and on macOS the `opm` wheel also needs `brew install cjson fmt`; resdata has no such
 needs, but brings pandas and scipy along. With `opm` you can also point `OPM_PYTHON_PATH` at an
