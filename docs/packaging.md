@@ -67,7 +67,7 @@ has no user settings, hooks or install step, which has two consequences:
 
 ## Redistributable zip
 
-[package-for-dist.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/package-for-dist.py)
+[package-for-dist.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/scripts/package-for-dist.py)
 builds a zip of the plugin, with a given `mcp.json` and configuration file, that a client such as
 Claude or Codex can install as it is.
 

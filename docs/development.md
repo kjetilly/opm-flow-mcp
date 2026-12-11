@@ -45,7 +45,7 @@ claude mcp add opm-flow -- uv run --directory /path/to/opm-flow-mcp opm-flow-mcp
 uv run pytest -s
 ```
 
-[test_opm_flow_mcp.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_opm_flow_mcp.py)
+[test_opm_flow_mcp.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/tests/test_opm_flow_mcp.py)
 starts the server as a stdio subprocess with the SDK's `Client` and calls the simulation and
 output tools (`cancel_run` is tested in test_cluster.py). It runs `SPE1CASE1.DATA` from `../opm-data` and a broken copy of it (with
 `EQLDIMSWRONG`, written to a temp directory), then extracts and plots its output. It also plots
@@ -55,15 +55,15 @@ venv (`uv sync --extra resdata`), once more with the `resdata` reader.
 
 The other test files:
 
-- [test_protocol.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_protocol.py) checks
+- [test_protocol.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/tests/test_protocol.py) checks
   how a connection opens, with raw JSON lines over stdio: `server/discover` and the per-request
   envelope of protocol 2026-07-28, the capabilities advertised, the `-32602`/`-32022` refusals,
   and the 2025-11-25 `initialize` handshake for older clients.
-- [test_setup.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_setup.py) checks how
+- [test_setup.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/tests/test_setup.py) checks how
   the server adapts to what is installed: validation with a dry run of flow when opmi is missing,
   and no output tools without the configured reader (`opm` or `resdata`) or with
   `output_reader` `"none"` (flow is a stand-in script there).
-- [test_plugin.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_plugin.py) checks the
+- [test_plugin.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/tests/test_plugin.py) checks the
   packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all
   version numbers agree, that the launcher keeps stdout clean, that it takes `output_reader`
   from the configuration file and installs the matching requirements file, that it runs a bundled
@@ -71,7 +71,7 @@ The other test files:
   configuration asks for; it also restores the mode of bundled executables), and that
   `package-for-dist.py` checks the `mcp.json` it is given, makes a zip without Python packages
   by default, and bundles a flow folder with the configuration pointed at it.
-- [test_cluster.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_cluster.py) covers
+- [test_cluster.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/tests/test_cluster.py) covers
   the job tools. LSF is tested against a dummy LSF in
   [fake_lsf/](https://github.com/kjetilly/opm-flow-mcp/tree/main/fake_lsf) (`bsub`, `bjobs`,
   `bqueues`, `bkill` that run the job with bash and answer in LSF's JSON), on this machine and
@@ -80,7 +80,7 @@ The other test files:
   host and is skipped unless you name one:
 
   ```sh
-  OPM_MCP_TEST_SLURM_HOST=pilatusslurm uv run pytest -s test_cluster.py -k slurm
+  OPM_MCP_TEST_SLURM_HOST=pilatusslurm uv run pytest -s tests/test_cluster.py -k slurm
   ```
 
 Not tested: reading cluster output through a mapped local path, which needs a file system shared
@@ -88,15 +88,15 @@ between this machine and the cluster.
 
 ### Testing a deployment
 
-[test_deployment.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_deployment.py) tests
+[test_deployment.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/tests/test_deployment.py) tests
 the real setup: it starts the server the way a client does (through `scripts/launch.py`), with
 your configuration, and calls every MCP tool once on SPE1CASE1 from opm-data. It submits real
 jobs: one single job, an ensemble of two, and one job that it cancels right away. Run it as a script with the server's Python (it
 needs only the `mcp` package), or with pytest, where it is skipped unless asked for:
 
 ```sh
-OPM_MCP_CONFIG=/path/to/config.json python test_deployment.py
-OPM_MCP_DEPLOYMENT_TEST=1 pytest -s test_deployment.py
+OPM_MCP_CONFIG=/path/to/config.json python tests/test_deployment.py
+OPM_MCP_DEPLOYMENT_TEST=1 pytest -s tests/test_deployment.py
 ```
 
 | Variable | Meaning |

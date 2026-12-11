@@ -15,7 +15,7 @@ from mcp import Client, StdioServerParameters
 
 from opm_flow_mcp.simulation.deck_validator import FLOW_DRY_RUN_ARGS, DeckValidator
 
-HERE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_TOOLS = {"output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary",
                 "plot_well_curves", "plot_well_placement", "plot_cell_slices", "plot_grid_3d"}
 
@@ -105,7 +105,7 @@ async def tools_without_reader(tmp_path: Path, reader: str, hidden: str | None, 
     log_file = tmp_path / "server.log"
     config = tmp_path / "config.json"
     config.write_text(f'{{"output_reader": "{reader}"}}')
-    params = StdioServerParameters(command=sys.executable, args=["-c", start], cwd=str(HERE),
+    params = StdioServerParameters(command=sys.executable, args=["-c", start], cwd=str(ROOT),
                                    env={"OPM_MCP_LOG_FILE": str(log_file), "OPM_MCP_CONFIG": str(config)})
     async with Client(params) as client:
         names = {t.name for t in (await client.list_tools()).tools}

@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 
-HERE = Path(__file__).resolve().parent
-SPE1 = HERE.parent / "opm-data" / "spe1"
+ROOT = Path(__file__).resolve().parent.parent
+SPE1 = ROOT.parent / "opm-data" / "spe1"
 GOOD = SPE1 / "SPE1CASE1.DATA"
 
 def write_wrong_deck(directory: Path) -> Path:
@@ -31,7 +31,7 @@ def write_wrong_deck(directory: Path) -> Path:
     wrong.write_text(text.replace("\nEQLDIMS\n", "\nEQLDIMSWRONG\n", 1))
     return wrong
 
-SPE10_CP = HERE.parent / "opm-data" / "spe10model1" / "SPE10_MODEL1_CP.DATA"
+SPE10_CP = ROOT.parent / "opm-data" / "spe10model1" / "SPE10_MODEL1_CP.DATA"
 TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "output_inventory",
          "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary",
          "plot_well_curves", "plot_well_placement", "plot_cell_slices", "plot_grid_3d"}
@@ -53,7 +53,7 @@ def server_params(log_file: Path, reader: str) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,
         args=["-m", "opm_flow_mcp"],
-        cwd=str(HERE),
+        cwd=str(ROOT),
         env={"OPM_MCP_LOG_FILE": str(log_file), "OPM_MCP_CONFIG": str(config)},
     )
 

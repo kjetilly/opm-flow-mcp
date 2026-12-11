@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build a redistributable zip of the OPM Flow MCP plugin.
 
-    python package-for-dist.py MCP_JSON CONFIG_JSON [-o OUT.zip] [--flow DIR]
-                               [--bundle-packages [--python PYTHON] [--no-check]]
+    python scripts/package-for-dist.py MCP_JSON CONFIG_JSON [-o OUT.zip] [--flow DIR]
+                                       [--bundle-packages [--python PYTHON] [--no-check]]
 
 The zip is an Agent Plugins 1.0.0 plugin, with plugin.json and mcp.json at the top of the archive,
 that a client such as Claude or Codex can install as it is. It holds:
@@ -73,8 +73,8 @@ import zipfile
 from pathlib import Path
 from types import ModuleType
 
-HERE = Path(__file__).resolve().parent
-LAUNCHER = HERE / "scripts" / "launch.py"
+ROOT = Path(__file__).resolve().parent.parent
+LAUNCHER = ROOT / "scripts" / "launch.py"
 PACKAGE = "opm_flow_mcp"
 COPIED = ["plugin.json", "README.md", "LICENSE", "requirements.txt", "requirements-opm.txt",
           "requirements-resdata.txt", "scripts/launch.py"]
@@ -195,8 +195,8 @@ def check_references(servers: dict[str, dict], stage: Path, config_name: str) ->
 def stage_sources(stage: Path, mcp_json: Path) -> None:
     for name in COPIED:
         (stage / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(HERE / name, stage / name)
-    shutil.copytree(HERE / PACKAGE, stage / PACKAGE,
+        shutil.copy2(ROOT / name, stage / name)
+    shutil.copytree(ROOT / PACKAGE, stage / PACKAGE,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
     shutil.copyfile(mcp_json, stage / "mcp.json")
 
@@ -300,7 +300,7 @@ def install_packages(python: str, site_dir: Path, work: Path, launch: ModuleType
     run([python, "-m", "venv", str(venv)], "creating a build environment")
     vpython = str(launch.venv_python(venv))
     pip = [vpython, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile"]
-    run([*pip, "-r", str(HERE / "requirements.txt")], "installing requirements.txt")
+    run([*pip, "-r", str(ROOT / "requirements.txt")], "installing requirements.txt")
     missing = []
     optional = launch.optional_requirements(reader)
     if optional and run([*pip, *optional], f"installing {' '.join(optional)}", check=False).returncode != 0:
@@ -497,17 +497,17 @@ def default_output(plugin: dict, target: dict | None, flow: bool, launch: Module
     name = f"{plugin['name']}-{plugin['version']}"
     where = target or (launch.fingerprint() if flow else None)
     if where is None:
-        return HERE / "dist" / f"{name}.zip"
+        return ROOT / "dist" / f"{name}.zip"
     system = {"darwin": "macos", "win32": "windows"}.get(where["platform"], where["platform"])
     machine = where["machine"].lower()
     machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
     python = f"-py{target['python']}" if target is not None else ""
-    return HERE / "dist" / f"{name}{python}-{system}-{machine}.zip"
+    return ROOT / "dist" / f"{name}{python}-{system}-{machine}.zip"
 
 
 def build(args: argparse.Namespace) -> None:
     launch = load_launcher()
-    plugin = read_json(HERE / "plugin.json", "plugin manifest")
+    plugin = read_json(ROOT / "plugin.json", "plugin manifest")
     mcp = read_json(args.mcp_json, "MCP configuration")
     servers = mcp_servers(mcp, args.mcp_json)
     config = read_json(args.config, "server configuration")

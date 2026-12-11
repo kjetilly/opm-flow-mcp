@@ -161,9 +161,9 @@ resdata cannot read `ESMRY` summary files, only `SMSPEC`/`UNSMRY`, which flow wr
   optionally flow) inside:
 
   ```sh
-  python3 package-for-dist.py mcp.json local-config.json                          # -> dist/opm-flow-mcp-<version>.zip
-  python3 package-for-dist.py mcp.json local-config.json --flow /path/to/opm-install
-  python3.13 package-for-dist.py mcp.json local-config.json --bundle-packages     # -> dist/opm-flow-mcp-<version>-py3.13-<os>-<machine>.zip
+  python3 scripts/package-for-dist.py mcp.json local-config.json                          # -> dist/opm-flow-mcp-<version>.zip
+  python3 scripts/package-for-dist.py mcp.json local-config.json --flow /path/to/opm-install
+  python3.13 scripts/package-for-dist.py mcp.json local-config.json --bundle-packages     # -> dist/opm-flow-mcp-<version>-py3.13-<os>-<machine>.zip
   ```
 
   `mcp.json` must pass the configuration file as `${PLUGIN_ROOT}/<its name>`. By default the zip

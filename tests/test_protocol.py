@@ -4,7 +4,7 @@ the 2025-11-25 initialize handshake the server still serves to older clients.
 
 Raw JSON lines over stdio, so the checks do not depend on what the SDK's own client does.
 
-    uv run pytest -s test_protocol.py
+    uv run pytest -s tests/test_protocol.py
 """
 
 import json
@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-HERE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
@@ -39,7 +39,7 @@ class Wire:
 
     def __init__(self, log_file: Path) -> None:
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "opm_flow_mcp"], cwd=HERE, text=True, encoding="utf-8",
+            [sys.executable, "-m", "opm_flow_mcp"], cwd=ROOT, text=True, encoding="utf-8",
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={**os.environ, "OPM_MCP_LOG_FILE": str(log_file)})
         self.lines: queue.Queue[str] = queue.Queue()

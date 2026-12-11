@@ -29,6 +29,9 @@ dev = [
     "pytest>=9.2.0",
 ]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [project.scripts]
 opm-flow-mcp = "opm_flow_mcp.server:main"
 

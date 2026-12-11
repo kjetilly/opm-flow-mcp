@@ -180,8 +180,10 @@ opm_flow_mcp/
     flow_options.py        FlowOptions (flow --help-all)
   tasks/                 MCP tasks extension (Task, TasksExtension)
   tools/                 the blocking implementations behind the MCP tools
-scripts/launch.py        the launcher an MCP client starts (see Installation and packaging)
-package-for-dist.py      builds the redistributable plugin zip
+scripts/
+  launch.py              the launcher an MCP client starts (see Installation and packaging)
+  package-for-dist.py    builds the redistributable plugin zip
+tests/                   the pytest suite (see Development)
 fake_lsf/                dummy bsub/bjobs/bqueues for the tests
 docs/                    these pages
 ```

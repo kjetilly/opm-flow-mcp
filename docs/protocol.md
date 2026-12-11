@@ -67,7 +67,7 @@ connection, for as long as the process runs:
 On a 2026-07-28 connection, a request whose envelope lacks a required key is refused with
 `-32602`. A protocol version the server does not know is refused with `-32022`, with
 `{"supported": [...], "requested": ...}` as the error data. The checks are in
-[test_protocol.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_protocol.py).
+[test_protocol.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/tests/test_protocol.py).
 
 ```mermaid
 sequenceDiagram
@@ -182,5 +182,5 @@ and as machine-readable `structuredContent`:
   connected.
 - **Swapping clients:** nothing here is specific to Claude. Any MCP client (another IDE agent,
   the SDK's `Client` in
-  [test_opm_flow_mcp.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_opm_flow_mcp.py),
+  [test_opm_flow_mcp.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/tests/test_opm_flow_mcp.py),
   or a hand-written script that sends JSON lines) uses the same protocol.

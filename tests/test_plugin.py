@@ -12,7 +12,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 SCHEMAS = "https://agent-plugins.org/schemas/1.0.0/"
 PLUGIN_FIELDS = {"$schema", "name", "version", "description", "author", "homepage", "repository",
                  "license", "keywords", "extensions"}
@@ -21,7 +21,7 @@ RE_NAME = re.compile(r"^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
 
 
 def load(name: str) -> dict:
-    return json.loads((HERE / name).read_text())
+    return json.loads((ROOT / name).read_text())
 
 
 def test_agent_plugin_manifest() -> None:
@@ -44,21 +44,21 @@ def test_agent_plugin_mcp_config() -> None:
         assert not {"PLUGIN_ROOT", "PLUGIN_DATA"} & set(server.get("env", {}))
         placeholders = re.findall(r"\$\{[^}]*\}", json.dumps(server))
         assert set(placeholders) <= {"${PLUGIN_ROOT}", "${PLUGIN_DATA}"}, placeholders
-        script = server["args"][0].replace("${PLUGIN_ROOT}", str(HERE))
+        script = server["args"][0].replace("${PLUGIN_ROOT}", str(ROOT))
         assert Path(script).is_file(), script
 
 
 def test_versions_agree() -> None:
-    with (HERE / "pyproject.toml").open("rb") as f:
+    with (ROOT / "pyproject.toml").open("rb") as f:
         version = tomllib.load(f)["project"]["version"]
     assert load("plugin.json")["version"] == version
-    server = (HERE / "opm_flow_mcp" / "server.py").read_text()
+    server = (ROOT / "opm_flow_mcp" / "server.py").read_text()
     assert f'SERVER_VERSION = "{version}"' in server
 
 
 def test_launcher_keeps_stdout_clean(tmp_path: Path) -> None:
     """Whatever the launcher has to say goes to stderr: stdout is the MCP channel."""
-    launcher = str(HERE / "scripts" / "launch.py")
+    launcher = str(ROOT / "scripts" / "launch.py")
     for args in (["--help"], ["--no-such-option"]):
         r = subprocess.run([sys.executable, launcher, *args], capture_output=True, text=True)
         assert r.stdout == "" and r.stderr, (args, r)
@@ -70,7 +70,7 @@ def test_config_option(tmp_path: Path, monkeypatch) -> None:
     import importlib.util
     import os
 
-    spec = importlib.util.spec_from_file_location("launch", HERE / "scripts" / "launch.py")
+    spec = importlib.util.spec_from_file_location("launch", ROOT / "scripts" / "launch.py")
     launch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launch)
     wanted = tmp_path / "mine.json"
@@ -98,7 +98,7 @@ def load_module(name: str, path: Path):
 
 
 def test_launcher_fingerprint() -> None:
-    r = subprocess.run([sys.executable, str(HERE / "scripts" / "launch.py"), "--fingerprint"],
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "launch.py"), "--fingerprint"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     fingerprint = json.loads(r.stdout)
@@ -111,7 +111,7 @@ def test_launcher_picks_an_interpreter_for_the_bundle(tmp_path: Path, monkeypatc
     else not at all (and the launcher falls back to installing)."""
     import os
 
-    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    launch = load_module("launch", ROOT / "scripts" / "launch.py")
     real = launch.fingerprint()
     assert launch.bundle_python(dict(real)) == sys.executable
     assert launch.same_machine("AMD64", "x86_64") and launch.same_machine("aarch64", "arm64")
@@ -149,16 +149,16 @@ def test_launcher_runs_a_bundle(tmp_path: Path) -> None:
 
     root = tmp_path / "plugin"
     (root / "scripts").mkdir(parents=True)
-    shutil.copy(HERE / "scripts" / "launch.py", root / "scripts")
+    shutil.copy(ROOT / "scripts" / "launch.py", root / "scripts")
     for name in ("requirements.txt", "requirements-opm.txt", "requirements-resdata.txt"):
-        shutil.copy(HERE / name, root)
-    shutil.copytree(HERE / "opm_flow_mcp", root / "opm_flow_mcp",
+        shutil.copy(ROOT / name, root)
+    shutil.copytree(ROOT / "opm_flow_mcp", root / "opm_flow_mcp",
                     ignore=shutil.ignore_patterns("__pycache__"))
     try:
         (root / "site-packages").symlink_to(sysconfig.get_path("purelib"), target_is_directory=True)
     except OSError as exc:
         pytest.skip(f"cannot make a symbolic link here: {exc}")
-    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    launch = load_module("launch", ROOT / "scripts" / "launch.py")
     (root / "bundle.json").write_text(json.dumps(launch.fingerprint()))
     data = tmp_path / "data"
     data.mkdir()
@@ -184,11 +184,11 @@ def test_launcher_installs_for_the_output_reader(tmp_path: Path, monkeypatch, ca
     """The launcher takes "output_reader" from the configuration file the server will read
     (--config, else OPM_MCP_CONFIG, else config.json in the data directory) and installs
     requirements-<reader>.txt; a change of reader means a new installation."""
-    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    launch = load_module("launch", ROOT / "scripts" / "launch.py")
     from opm_flow_mcp.server_config import DEFAULT_OUTPUT_READER, OUTPUT_READERS
 
     assert launch.OUTPUT_READERS == OUTPUT_READERS and launch.DEFAULT_OUTPUT_READER == DEFAULT_OUTPUT_READER
-    with (HERE / "pyproject.toml").open("rb") as f:
+    with (ROOT / "pyproject.toml").open("rb") as f:
         extras = tomllib.load(f)["project"]["optional-dependencies"]
     assert set(extras) == set(OUTPUT_READERS) - {"none"}
     for reader in extras:  # the extra and the requirements file have the same packages
@@ -235,7 +235,7 @@ def test_package_for_dist_checks_mcp_json(tmp_path: Path) -> None:
     that never passes the bundled configuration file to the server."""
     import pytest
 
-    dist = load_module("package_for_dist", HERE / "package-for-dist.py")
+    dist = load_module("package_for_dist", ROOT / "scripts" / "package-for-dist.py")
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "launch.py").write_text("")
     (tmp_path / "site.json").write_text("{}")
@@ -261,7 +261,7 @@ def test_package_for_dist_bundles_flow(tmp_path: Path) -> None:
 
     import pytest
 
-    dist = load_module("package_for_dist", HERE / "package-for-dist.py")
+    dist = load_module("package_for_dist", ROOT / "scripts" / "package-for-dist.py")
     folder = tmp_path / "install"
     (folder / "bin").mkdir(parents=True)
     (folder / "lib").mkdir()
@@ -313,7 +313,7 @@ def test_launcher_restores_executables(tmp_path: Path, monkeypatch) -> None:
 
     if os.name == "nt":
         pytest.skip("no executable bits on Windows")
-    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    launch = load_module("launch", ROOT / "scripts" / "launch.py")
     monkeypatch.setattr(launch, "ROOT", tmp_path)
     flow = tmp_path / "flow" / "bin" / "flow"
     flow.parent.mkdir(parents=True)
@@ -327,7 +327,7 @@ def test_launcher_reads_a_manifest_without_packages(tmp_path: Path, monkeypatch)
     """package-for-dist.py --flow without --bundle-packages writes a bundle.json with the
     executables but no site-packages/: the launcher reads the executables from it, and installs
     the packages as without a bundle."""
-    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    launch = load_module("launch", ROOT / "scripts" / "launch.py")
     monkeypatch.setattr(launch, "BUNDLE_MANIFEST", tmp_path / "bundle.json")
     monkeypatch.setattr(launch, "BUNDLED_PACKAGES", tmp_path / "site-packages")
     assert launch.read_manifest() is None and launch.read_bundle(None) is None
@@ -357,7 +357,7 @@ def test_package_for_dist_makes_a_plain_zip(tmp_path: Path) -> None:
     config = {"output_reader": "resdata", "local": {"flow_binary": "/usr/bin/flow"}}
     (tmp_path / "site.json").write_text(json.dumps(config))
     output = tmp_path / "out" / "plugin.zip"
-    script = str(HERE / "package-for-dist.py")
+    script = str(ROOT / "scripts" / "package-for-dist.py")
 
     r = subprocess.run([sys.executable, script, str(tmp_path / "mcp.json"),
                         str(tmp_path / "site.json"), "-o", str(output)],
@@ -379,8 +379,8 @@ def test_package_for_dist_makes_a_plain_zip(tmp_path: Path) -> None:
                            capture_output=True, text=True, timeout=60, check=False)
         assert r.returncode == 2 and "only applies with --bundle-packages" in r.stderr
 
-    dist = load_module("package_for_dist", HERE / "package-for-dist.py")
-    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    dist = load_module("package_for_dist", ROOT / "scripts" / "package-for-dist.py")
+    launch = load_module("launch", ROOT / "scripts" / "launch.py")
     plugin = {"name": "opm-flow-mcp", "version": "1.0.0"}
     assert dist.default_output(plugin, None, False, launch).name == "opm-flow-mcp-1.0.0.zip"
     target = {"python": "3.13", "platform": "darwin", "machine": "arm64"}

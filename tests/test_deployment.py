@@ -7,11 +7,11 @@ all of them SPE1CASE1.
 
 Run it as a script (needs only the `mcp` package, i.e. the server's own environment):
 
-    python test_deployment.py
+    python tests/test_deployment.py
 
 or with pytest, where it is skipped unless it is asked for:
 
-    OPM_MCP_DEPLOYMENT_TEST=1 pytest -s test_deployment.py
+    OPM_MCP_DEPLOYMENT_TEST=1 pytest -s tests/test_deployment.py
 
 Settings (environment variables, all optional):
 
@@ -47,8 +47,8 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-HERE = Path(__file__).resolve().parent
-DEFAULT_DECK = HERE.parent / "opm-data" / "spe1" / "SPE1CASE1.DATA"
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DECK = ROOT.parent / "opm-data" / "spe1" / "SPE1CASE1.DATA"
 ALL_TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_result", "cancel_run",
              "output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property", "plot_summary",
              "plot_well_curves", "plot_well_placement", "plot_cell_slices", "plot_grid_3d",
@@ -340,14 +340,14 @@ def server_parameters() -> Any:
 
     how = os.environ.get("OPM_MCP_TEST_SERVER", "launcher")
     if how == "launcher":
-        args = [str(HERE / "scripts" / "launch.py")]
+        args = [str(ROOT / "scripts" / "launch.py")]
     elif how == "module":
         args = ["-m", "opm_flow_mcp"]
     else:
         raise SystemExit(f"OPM_MCP_TEST_SERVER must be 'launcher' or 'module', not {how!r}")
     # The whole environment is passed on (the SDK's default is a short list): the server needs
     # OPM_MCP_CONFIG, and ssh needs SSH_AUTH_SOCK and the like.
-    return StdioServerParameters(command=sys.executable, args=args, cwd=str(HERE), env=dict(os.environ))
+    return StdioServerParameters(command=sys.executable, args=args, cwd=str(ROOT), env=dict(os.environ))
 
 
 async def scenario() -> bool:

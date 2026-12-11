@@ -1,7 +1,7 @@
 """Tests for the job tools: configuration, path mapping, the LSF and local submitters, error
 reporting, and (opt-in) SLURM on a real host.
 
-    uv run pytest -s test_cluster.py
+    uv run pytest -s tests/test_cluster.py
 
 LSF is tested against the dummy LSF in fake_lsf/ (bsub, bjobs, bqueues), run on this machine
 through the same Runner layering as a real cluster, just without ssh.
@@ -11,7 +11,7 @@ OPM_MCP_TEST_SLURM_HOST is set:
 
     OPM_MCP_TEST_SLURM_HOST=pilatusslurm \\
     OPM_MCP_TEST_SLURM_DECK=/home/OPM/opm-data-master/spe1/SPE1CASE1.DATA \\
-    OPM_MCP_TEST_SLURM_QUEUE=opm OPM_MCP_TEST_SLURM_CORES=8 uv run pytest -s test_cluster.py -k slurm
+    OPM_MCP_TEST_SLURM_QUEUE=opm OPM_MCP_TEST_SLURM_CORES=8 uv run pytest -s tests/test_cluster.py -k slurm
 
 Not tested: reading cluster output files through a mapped local path (path_map), which needs
 a shared file system between this machine and the cluster.
@@ -42,10 +42,10 @@ from opm_flow_mcp.runners import CommandError, LocalRunner, SshRunner, run_json
 from opm_flow_mcp.server_config import ServerConfig
 from opm_flow_mcp.simulation import FlowOptions
 
-HERE = Path(__file__).resolve().parent
-SPE1_DIR = HERE.parent / "opm-data" / "spe1"
+ROOT = Path(__file__).resolve().parent.parent
+SPE1_DIR = ROOT.parent / "opm-data" / "spe1"
 SPE1 = SPE1_DIR / "SPE1CASE1.DATA"
-FLOW = HERE.parent / "build" / "opm-simulators" / "bin" / "flow"
+FLOW = ROOT.parent / "build" / "opm-simulators" / "bin" / "flow"
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +118,7 @@ def test_config_file_errors(tmp_path: Path) -> None:
     bad.write_text("{not json")
     with pytest.raises(ConfigError, match="not valid JSON"):
         ClusterConfig.from_file(bad)
-    example = ServerConfig.from_file(HERE / "config.example.json")
+    example = ServerConfig.from_file(ROOT / "config.example.json")
     assert example.local.enabled and example.local.flow_binary == "/usr/bin/flow"
     assert example.cluster.scheduler == "slurm" and len(example.cluster.queues) == 2
 
@@ -224,7 +224,7 @@ def test_slurm_json_and_fallback() -> None:
 
 def test_lsf_job_id_from_bsub_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The id comes from bsub's "Job <id>"; if bsub words it differently, from a lookup by job name."""
-    monkeypatch.setenv("PATH", f"{HERE / 'fake_lsf'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", f"{ROOT / 'fake_lsf'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_LSF_DIR", str(tmp_path / "state"))
     config = ClusterConfig.from_dict({"scheduler": "lsf", "queues": [{"name": "normal", "cores_per_node": 2}]}, "t")
     local = LocalRunner()
@@ -311,7 +311,7 @@ def server_params(tmp: Path, config: dict | None, env: dict[str, str] | None = N
         path = tmp / "config.json"
         path.write_text(json.dumps({k: v for k, v in sections.items() if v is not None}, indent=2))
         server_env["OPM_MCP_CONFIG"] = str(path)
-    return StdioServerParameters(command=sys.executable, args=["-m", "opm_flow_mcp"], cwd=str(HERE), env=server_env)
+    return StdioServerParameters(command=sys.executable, args=["-m", "opm_flow_mcp"], cwd=str(ROOT), env=server_env)
 
 
 async def call(client: Client, name: str, **arguments):
@@ -339,7 +339,7 @@ def lsf_setup(tmp: Path) -> tuple[dict, dict[str, str]]:
             {"name": "ghost", "cores_per_node": 2, "description": "configured but unknown to (fake) LSF"},
         ],
     }
-    env = {"PATH": f"{HERE / 'fake_lsf'}{os.pathsep}{os.environ['PATH']}", "FAKE_LSF_DIR": str(tmp / "lsf_state"),
+    env = {"PATH": f"{ROOT / 'fake_lsf'}{os.pathsep}{os.environ['PATH']}", "FAKE_LSF_DIR": str(tmp / "lsf_state"),
            "FAKE_LSF_QUEUES": "normal:4,short:2,other:16", "FAKE_LSF_PEND_SECONDS": "1"}
     return config, env
 
@@ -847,7 +847,7 @@ def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
     home.mkdir()
     python_dir = Path(sys.executable).parent  # the fake LSF needs this Python, not the system's
     (home / ".bash_profile").write_text(
-        f'export PATH="{HERE / "fake_lsf"}:{python_dir}:$PATH"\n'
+        f'export PATH="{ROOT / "fake_lsf"}:{python_dir}:$PATH"\n'
         f'export FAKE_LSF_DIR="{tmp_path / "lsf_state"}"\n'
         'export FAKE_LSF_QUEUES="normal:4,short:2"\n'
         'echo "Welcome to the cluster"\n')  # a banner on stdout must not break the JSON parsing
