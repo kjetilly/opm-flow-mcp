@@ -62,30 +62,42 @@ has no user settings, hooks or install step, which has two consequences:
 - **Configuration:** the packaged `mcp.json` cannot carry a path that is yours. The README lists
   the three ways to give the server its configuration file anyway.
 - **First start:** the dependencies are installed when the server is first started, which may
-  exceed the client's start-up timeout once. A [bundled plugin](#redistributable-zip) avoids this.
+  exceed the client's start-up timeout once. A [zip built with `--bundle-packages`](#redistributable-zip)
+  avoids this.
 
 ## Redistributable zip
 
 [package-for-dist.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/package-for-dist.py)
-builds a zip of the plugin that a client such as Claude or Codex can install as it is. Its Python
-packages are already installed, so the first start does not need pip, network access, or the
-time either takes.
+builds a zip of the plugin, with a given `mcp.json` and configuration file, that a client such as
+Claude or Codex can install as it is.
 
-The zip goes to `dist/opm-flow-mcp-<version>-py<X.Y>-<os>-<machine>.zip` (or `-o FILE`). Its top
-level is the plugin root: `plugin.json`, the given `mcp.json`, the configuration file under its
-own name, `scripts/launch.py`, `opm_flow_mcp/`, and `site-packages/` with everything from
-`requirements.txt` and, where pip finds wheels, `requirements-<reader>.txt` for the
-`output_reader` of the configuration file (`opm` by default, `resdata`, or nothing with
-`"none"`). `bundle.json` records what `site-packages/` was built for, the output reader, and the
-version of every package. `mcp.json` must
-pass the configuration file to the launcher as `${PLUGIN_ROOT}/<its name>`, for example
-`"--config", "${PLUGIN_ROOT}/local-config.json"`. The script refuses an `mcp.json` that does not,
-or that refers to any other `${PLUGIN_ROOT}/...` file the plugin does not have.
+Its top level is the plugin root: `plugin.json`, the given `mcp.json`, the configuration file
+under its own name, `scripts/launch.py`, `opm_flow_mcp/` and the `requirements*.txt` files.
+`mcp.json` must pass the configuration file to the launcher as `${PLUGIN_ROOT}/<its name>`, for
+example `"--config", "${PLUGIN_ROOT}/local-config.json"`. The script refuses an `mcp.json` that
+does not, or that refers to any other `${PLUGIN_ROOT}/...` file the plugin does not have.
+
+By default that is all: nothing is installed to build the zip, and the launcher installs the
+Python packages with pip at the first start, as it does for a checkout (which needs network
+access and may exceed the client's start-up timeout once). Such a zip has no compiled code, so it
+works on every platform and Python version; it goes to `dist/opm-flow-mcp-<version>.zip` (or
+`-o FILE`). The script does not start the server from it, since that would mean installing the
+packages first.
+
+### Bundling the Python packages
+
+With `--bundle-packages` the Python packages are already installed in the zip, so the first start
+does not need pip, network access, or the time either takes. The zip then also has
+`site-packages/` with everything from `requirements.txt` and, where pip finds wheels,
+`requirements-<reader>.txt` for the `output_reader` of the configuration file (`opm` by default,
+`resdata`, or nothing with `"none"`). `bundle.json` records what `site-packages/` was built for,
+the output reader, and the version of every package.
 
 Compiled packages (numpy, matplotlib, pydantic-core, opm and others) only work with the Python
 version and platform they were built for. The script builds for the Python that runs it, or for
 `--python PYTHON`, so build one zip per operating system, processor and Python version you hand
-out. At start-up the launcher uses the bundled packages with the Python that runs it if they fit.
+out; it goes to `dist/opm-flow-mcp-<version>-py<X.Y>-<os>-<machine>.zip`. At start-up the
+launcher uses the bundled packages with the Python that runs it if they fit.
 Otherwise it looks for `pythonX.Y` on `PATH` (`py -X.Y` on Windows), so a `python3` of another
 version still works when the right one is installed. Only when neither fits does it warn and fall
 back to installing with pip, as without a bundle. It also falls back to pip when the
@@ -93,9 +105,9 @@ configuration file the server gets asks for another output reader than the bundl
 without output tools, `"none"`, is never a reason to). The server then runs with `python -S`, on
 the bundled packages only, unaffected by whatever else that Python has installed.
 
-The script installs the packages into a scratch virtual environment, which needs network access
-for pip. It copies them into the plugin without pip itself and precompiles them (hash-checked
-`.pyc`, so nothing is written into the installed plugin at run time). Before it writes the zip,
+To bundle them, the script installs the packages into a scratch virtual environment, which
+needs network access for pip. It copies them into the plugin without pip itself and precompiles
+them (hash-checked `.pyc`, so nothing is written into the installed plugin at run time). Before it writes the zip,
 it starts the server from the staged plugin with the `mcp.json` entry and checks that the server
 answers and that the configuration file loads; `--no-check` skips this. The summary names the
 output reader, lists the bundled packages and warns when the output tools would be missing.
@@ -108,8 +120,11 @@ The flow executable must be in it as `bin/flow`, as `flow`, or as the only file 
 somewhere below. In the bundled copy of the configuration file, `local.flow_binary` is set to
 that executable relative to the plugin root, for example `flow/bin/flow`, which the server
 resolves against the folder that holds `opm_flow_mcp/`. The rest of the configuration is
-unchanged; the cluster's `flow_binary` is the cluster's own flow and stays as it is. The launcher
-makes the bundled executables executable again if the unpacker dropped their mode.
+unchanged; the cluster's `flow_binary` is the cluster's own flow and stays as it is. A zip with
+flow is for the platform it was built on, so without `--bundle-packages` it goes to
+`dist/opm-flow-mcp-<version>-<os>-<machine>.zip`. `bundle.json` lists the bundled executables
+(with or without `--bundle-packages`), and the launcher makes them executable again if the
+unpacker dropped their mode.
 
 flow is as platform-specific as the Python packages, and it needs its shared libraries. The
 folder must therefore hold everything flow needs that is not on every machine that uses the
@@ -117,8 +132,9 @@ plugin. The script lists the libraries flow loads from outside the folder and th
 system's own directories (`otool -L` on macOS, `ldd` on Linux), since those must exist at the
 same place on every such machine. A build tree usually links to many, such as Homebrew's boost,
 suite-sparse and MPI on macOS; an installation made relocatable (RPATH `$ORIGIN` or
-`@loader_path`) links to none. The smoke test also checks that the server uses the bundled flow,
-by asking it for flow's options, and reports whether flow runs on the build machine.
+`@loader_path`) links to none. With `--bundle-packages`, the smoke test also checks that the
+server uses the bundled flow, by asking it for flow's options, and reports whether flow runs on
+the build machine.
 
 ## The output readers: `opm` and `resdata`
 

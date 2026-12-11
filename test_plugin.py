@@ -321,3 +321,70 @@ def test_launcher_restores_executables(tmp_path: Path, monkeypatch) -> None:
     flow.chmod(0o644)  # as an unpacker that ignores the recorded mode leaves it
     launch.restore_executables({"executables": ["flow/bin/flow", "flow/bin/gone"]})
     assert flow.stat().st_mode & 0o777 == 0o755
+
+
+def test_launcher_reads_a_manifest_without_packages(tmp_path: Path, monkeypatch) -> None:
+    """package-for-dist.py --flow without --bundle-packages writes a bundle.json with the
+    executables but no site-packages/: the launcher reads the executables from it, and installs
+    the packages as without a bundle."""
+    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    monkeypatch.setattr(launch, "BUNDLE_MANIFEST", tmp_path / "bundle.json")
+    monkeypatch.setattr(launch, "BUNDLED_PACKAGES", tmp_path / "site-packages")
+    assert launch.read_manifest() is None and launch.read_bundle(None) is None
+
+    manifest = {"name": "opm-flow-mcp", "flow": "flow/bin/flow", "executables": ["flow/bin/flow"]}
+    (tmp_path / "bundle.json").write_text(json.dumps(manifest))
+    assert launch.read_manifest() == manifest
+    assert launch.read_bundle(manifest) is None  # no site-packages/
+    (tmp_path / "site-packages").mkdir()
+    assert launch.read_bundle(manifest) is None  # nothing says what it was built for
+    bundle = {**manifest, **launch.fingerprint()}
+    assert launch.read_bundle(bundle) == bundle
+
+    (tmp_path / "bundle.json").write_text("[]")
+    assert launch.read_manifest() is None
+
+
+def test_package_for_dist_makes_a_plain_zip(tmp_path: Path) -> None:
+    """By default package-for-dist.py installs nothing: the zip holds the plugin's own files, the
+    given mcp.json and configuration file, and no site-packages/ or bundle.json."""
+    import zipfile
+
+    mcp = {"mcpServers": {"opm-flow": {"type": "stdio", "command": "python3", "args": [
+        "${PLUGIN_ROOT}/scripts/launch.py", "--config", "${PLUGIN_ROOT}/site.json",
+        "--data-dir", "${PLUGIN_DATA}"]}}}
+    (tmp_path / "mcp.json").write_text(json.dumps(mcp))
+    config = {"output_reader": "resdata", "local": {"flow_binary": "/usr/bin/flow"}}
+    (tmp_path / "site.json").write_text(json.dumps(config))
+    output = tmp_path / "out" / "plugin.zip"
+    script = str(HERE / "package-for-dist.py")
+
+    r = subprocess.run([sys.executable, script, str(tmp_path / "mcp.json"),
+                        str(tmp_path / "site.json"), "-o", str(output)],
+                       capture_output=True, text=True, timeout=120, check=False)
+    assert r.returncode == 0, r.stderr
+    assert "not bundled" in r.stdout and "venv" not in r.stderr
+    with zipfile.ZipFile(output) as archive:
+        names = set(archive.namelist())
+        assert json.loads(archive.read("mcp.json")) == mcp
+        assert json.loads(archive.read("site.json")) == config
+    assert {"plugin.json", "scripts/launch.py", "opm_flow_mcp/__main__.py", "requirements.txt",
+            "requirements-resdata.txt"} <= names
+    assert not any(n.startswith("site-packages/") or n == "bundle.json" or n.endswith(".pyc")
+                   for n in names)
+
+    for option in ("--no-check", "--python=python3"):
+        r = subprocess.run([sys.executable, script, str(tmp_path / "mcp.json"),
+                            str(tmp_path / "site.json"), "-o", str(output), option],
+                           capture_output=True, text=True, timeout=60, check=False)
+        assert r.returncode == 2 and "only applies with --bundle-packages" in r.stderr
+
+    dist = load_module("package_for_dist", HERE / "package-for-dist.py")
+    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    plugin = {"name": "opm-flow-mcp", "version": "1.0.0"}
+    assert dist.default_output(plugin, None, False, launch).name == "opm-flow-mcp-1.0.0.zip"
+    target = {"python": "3.13", "platform": "darwin", "machine": "arm64"}
+    assert (dist.default_output(plugin, target, False, launch).name
+            == "opm-flow-mcp-1.0.0-py3.13-macos-arm64.zip")
+    assert re.fullmatch(r"opm-flow-mcp-1\.0\.0-[a-z0-9]+-[a-z0-9_]+\.zip",
+                        dist.default_output(plugin, None, True, launch).name)

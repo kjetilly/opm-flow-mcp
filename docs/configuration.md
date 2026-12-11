@@ -66,8 +66,8 @@ has every key. The file has three optional top-level keys:
 
 The [launcher](packaging.md#the-launcher) reads the same file and installs
 `requirements-<reader>.txt` (the reader, numpy and matplotlib) with `--install-only` as well as
-on a normal start, and installs again when the value changes. `package-for-dist.py` bundles the
-packages of the reader the bundled configuration file names. When the reader or numpy or
+on a normal start, and installs again when the value changes. `package-for-dist.py
+--bundle-packages` bundles the packages of the reader the bundled configuration file names. When the reader or numpy or
 matplotlib cannot be imported, the server does not offer the output tools, and its instructions
 say why. A broken configuration file counts as `"opm"`.
 

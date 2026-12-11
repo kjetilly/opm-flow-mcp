@@ -157,18 +157,21 @@ resdata cannot read `ESMRY` summary files, only `SMSPEC`/`UNSMRY`, which flow wr
   [mcp.json](mcp.json)), so a client that implements that specification can load the directory as
   it is. The specification has no user settings, so give the server its configuration through
   `OPM_MCP_CONFIG` or `config.json` in the plugin's data directory (see [Configure](#configure)).
-- **As a ready-to-install zip**, with the Python packages (and optionally flow) already inside, so
-  the first start needs neither pip nor network access:
+- **As a ready-to-install zip** of the plugin with your `mcp.json` and configuration file (and
+  optionally flow) inside:
 
   ```sh
-  python3.13 package-for-dist.py mcp.json local-config.json                       # -> dist/opm-flow-mcp-<version>-py3.13-<os>-<machine>.zip
-  python3.13 package-for-dist.py mcp.json local-config.json --flow /path/to/opm-install
+  python3 package-for-dist.py mcp.json local-config.json                          # -> dist/opm-flow-mcp-<version>.zip
+  python3 package-for-dist.py mcp.json local-config.json --flow /path/to/opm-install
+  python3.13 package-for-dist.py mcp.json local-config.json --bundle-packages     # -> dist/opm-flow-mcp-<version>-py3.13-<os>-<machine>.zip
   ```
 
-  `mcp.json` must pass the configuration file as `${PLUGIN_ROOT}/<its name>`, and its
-  `output_reader` decides which reader goes into the zip. Compiled packages only work on the
-  platform and Python version they were built for, so build one zip per operating system,
-  processor and Python version. See
+  `mcp.json` must pass the configuration file as `${PLUGIN_ROOT}/<its name>`. By default the zip
+  has no Python packages: the launcher installs them with pip at the first start, as for a
+  checkout. `--bundle-packages` puts them in the zip, so the first start needs neither pip nor
+  network access; `output_reader` in the configuration file then decides which reader goes in.
+  Compiled packages only work on the platform and Python version they were built for, so build
+  one such zip per operating system, processor and Python version. See
   [Installation and packaging](docs/packaging.md) for what goes into the zip.
 
 ## Configure

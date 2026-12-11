@@ -9,9 +9,10 @@ server's configuration file: "opm" (the default), "resdata", or "none" for no ou
 nothing more to install. The installation is repeated only when a requirements file, the reader
 or the Python version changes.
 
-A plugin built by package-for-dist.py already has its packages, in site-packages/ next to
-bundle.json, which says which Python and processor they were built for (and which bundled files,
-such as flow, must be executable). Then nothing is installed:
+A plugin built by package-for-dist.py --bundle-packages already has its packages, in
+site-packages/ next to bundle.json, which says which Python and processor they were built for
+(bundle.json also lists the bundled files, such as flow, that must be executable, and is written
+for --flow alone too). Then nothing is installed:
 the server runs with the bundled packages, either with the Python that runs this script or with
 pythonX.Y from PATH (`py -X.Y` on Windows). Only when neither fits the bundle, or when the
 configuration file asks for another output reader than the bundle has, does the launcher fall back
@@ -295,19 +296,31 @@ def fits(bundle: dict, interpreter: dict) -> bool:
             and same_machine(interpreter.get("machine", ""), bundle["machine"]))
 
 
-def read_bundle() -> dict | None:
-    """The manifest of the bundled packages, or None if this plugin has none."""
-    if not BUNDLE_MANIFEST.is_file() or not BUNDLED_PACKAGES.is_dir():
+def read_manifest() -> dict | None:
+    """bundle.json, which package-for-dist.py writes when it bundles packages or flow, or None if
+    this plugin has none."""
+    if not BUNDLE_MANIFEST.is_file():
         return None
     try:
-        bundle = json.loads(BUNDLE_MANIFEST.read_text())
-        for key in ("python", "ext_suffix", "machine"):
-            if not isinstance(bundle[key], str):
-                raise TypeError(f"{key} is not a string")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        warn(f"ignoring the bundled packages: {BUNDLE_MANIFEST} is unreadable ({exc})")
+        manifest = json.loads(BUNDLE_MANIFEST.read_text())
+        if not isinstance(manifest, dict):
+            raise TypeError("the top level is not a JSON object")
+    except (OSError, ValueError, TypeError) as exc:
+        warn(f"ignoring {BUNDLE_MANIFEST}: it is unreadable ({exc})")
         return None
-    return bundle
+    return manifest
+
+
+def read_bundle(manifest: dict | None) -> dict | None:
+    """The manifest of the bundled packages, or None if this plugin has none (it was built
+    without package-for-dist.py --bundle-packages)."""
+    if manifest is None or not BUNDLED_PACKAGES.is_dir():
+        return None
+    for key in ("python", "ext_suffix", "machine"):
+        if not isinstance(manifest.get(key), str):
+            warn(f"ignoring the bundled packages: {key!r} in {BUNDLE_MANIFEST} is not a string")
+            return None
+    return manifest
 
 
 def restore_executables(bundle: dict) -> None:
@@ -435,9 +448,11 @@ def main() -> None:
     data = data_dir(args.data_dir)
     reader = configured_reader(args.config, data)
     # Before the version check: an older python3 can still hand over to a bundled pythonX.Y.
-    bundle = read_bundle()
+    manifest = read_manifest()
+    if manifest is not None:
+        restore_executables(manifest)
+    bundle = read_bundle(manifest)
     if bundle is not None:
-        restore_executables(bundle)
         python = use_bundle(bundle, reader)
         if python is not None:
             if args.install_only or args.reinstall:

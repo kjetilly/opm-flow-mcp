@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build a redistributable zip of the OPM Flow MCP plugin with its Python packages installed.
+"""Build a redistributable zip of the OPM Flow MCP plugin.
 
-    python package-for-dist.py MCP_JSON CONFIG_JSON [-o OUT.zip] [--python PYTHON] [--flow DIR]
-                               [--no-check]
+    python package-for-dist.py MCP_JSON CONFIG_JSON [-o OUT.zip] [--flow DIR]
+                               [--bundle-packages [--python PYTHON] [--no-check]]
 
 The zip is an Agent Plugins 1.0.0 plugin, with plugin.json and mcp.json at the top of the archive,
 that a client such as Claude or Codex can install as it is. It holds:
@@ -11,24 +11,34 @@ that a client such as Claude or Codex can install as it is. It holds:
     mcp.json                 a copy of MCP_JSON
     <name of CONFIG_JSON>    a copy of CONFIG_JSON. MCP_JSON must pass it to the launcher as
                              ${PLUGIN_ROOT}/<name>, e.g. "--config", "${PLUGIN_ROOT}/config.json"
-    scripts/launch.py        the launcher, which finds bundle.json and runs the server on site-packages/
+    scripts/launch.py        the launcher
     opm_flow_mcp/            the server
-    site-packages/           requirements.txt and, where pip finds a wheel, requirements-<reader>.txt
-                             for the output tools, <reader> being "output_reader" in CONFIG_JSON
-                             ("opm" by default, "resdata", or "none" for no output tools)
+    requirements*.txt        what the launcher installs with pip: requirements.txt and
+                             requirements-<reader>.txt for the output tools, <reader> being
+                             "output_reader" in CONFIG_JSON ("opm" by default, "resdata", or
+                             "none" for no output tools)
     flow/                    with --flow DIR: a copy of DIR. local.flow_binary in the bundled
                              configuration file is set to the flow executable in it, relative to
                              the plugin root (flow/bin/flow), which is how the server reads it
-    bundle.json              what site-packages/ was built for (Python version, ABI, processor,
-                             output reader), the version of every package in it, and the
-                             bundled executables
-    requirements*.txt        for the launcher's fallback (pip install) on an interpreter they do not fit
+    site-packages/           with --bundle-packages: requirements.txt and, where pip finds a wheel,
+                             requirements-<reader>.txt, installed
+    bundle.json              with --bundle-packages: what site-packages/ was built for (Python
+                             version, ABI, processor, output reader) and the version of every
+                             package in it; with --flow: the bundled executables
 
-Compiled packages (numpy, matplotlib, pydantic-core, opm, resdata, ...) work only with the Python version
-and platform they were built for: those of --python (default: the Python that runs this script).
-Build one zip per platform and Python version. At start-up the launcher uses the bundled packages
-with the Python that runs it if they fit, else with pythonX.Y from PATH (`py -X.Y` on Windows), and
-only when neither fits does it install the dependencies with pip, as without a bundle.
+By default the Python packages are not in the zip, and nothing is installed to build it: the
+launcher installs them with pip into a virtual environment in the plugin's data directory at the
+first start, which needs network access and can take longer than a client waits for a server to
+start. Such a zip works on every platform and Python version (but flow from --flow only on the
+platform it was built for).
+
+--bundle-packages installs the packages into the zip instead, so the first start needs neither pip
+nor network access. Compiled packages (numpy, matplotlib, pydantic-core, opm, resdata, ...) work
+only with the Python version and platform they were built for: those of --python (default: the
+Python that runs this script). Build one such zip per platform and Python version. At start-up the
+launcher uses the bundled packages with the Python that runs it if they fit, else with pythonX.Y
+from PATH (`py -X.Y` on Windows), and only when neither fits does it install the dependencies with
+pip, as without a bundle.
 
 --flow DIR bundles flow: DIR must hold the flow executable (as bin/flow, as flow, or as the only
 file called flow somewhere below) and everything it needs that is not on every machine that uses
@@ -37,11 +47,12 @@ libraries flow loads from outside DIR and the operating system's own directories
 to be present on every such machine; a build tree usually has many, an install made relocatable
 (RPATH $ORIGIN or @loader_path) none. flow is as platform-specific as the Python packages.
 
-Building needs network access for pip (or a pip configuration that points at a local index).
-Before it writes the zip, the script starts the server from the staged plugin the way a client
-would (the mcp.json entry, with --python as the interpreter) and checks that it answers, that
-the configuration file loads and, with --flow, that the server uses the bundled flow (and whether
-flow runs here); --no-check skips this.
+With --bundle-packages, building needs network access for pip (or a pip configuration that points
+at a local index). Before it writes the zip, the script then starts the server from the staged
+plugin the way a client would (the mcp.json entry, with --python as the interpreter) and checks
+that it answers, that the configuration file loads and, with --flow, that the server uses the
+bundled flow (and whether flow runs here); --no-check skips this. Without --bundle-packages the
+server is not started (it would have to install the packages first).
 """
 
 from __future__ import annotations
@@ -479,11 +490,19 @@ def write_zip(files: list[Path], stage: Path, output: Path) -> None:
     partial.replace(output)
 
 
-def default_output(plugin: dict, target: dict) -> Path:
-    system = {"darwin": "macos", "win32": "windows"}.get(target["platform"], target["platform"])
-    machine = target["machine"].lower()
+def default_output(plugin: dict, target: dict | None, flow: bool, launch: ModuleType) -> Path:
+    """dist/<name>-<version>.zip, which works anywhere; with bundled packages
+    dist/<name>-<version>-py<X.Y>-<os>-<machine>.zip, and with bundled flow alone
+    dist/<name>-<version>-<os>-<machine>.zip (flow is taken to be for the machine that builds)."""
+    name = f"{plugin['name']}-{plugin['version']}"
+    where = target or (launch.fingerprint() if flow else None)
+    if where is None:
+        return HERE / "dist" / f"{name}.zip"
+    system = {"darwin": "macos", "win32": "windows"}.get(where["platform"], where["platform"])
+    machine = where["machine"].lower()
     machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
-    return HERE / "dist" / f"{plugin['name']}-{plugin['version']}-py{target['python']}-{system}-{machine}.zip"
+    python = f"-py{target['python']}" if target is not None else ""
+    return HERE / "dist" / f"{name}{python}-{system}-{machine}.zip"
 
 
 def build(args: argparse.Namespace) -> None:
@@ -498,11 +517,14 @@ def build(args: argparse.Namespace) -> None:
     if args.config.name in reserved:
         raise BuildError(f"the configuration file cannot be called {args.config.name!r} (the plugin "
                          f"has a file of that name); rename it, e.g. to config.json")
-    target = target_interpreter(args.python, launch)
-    python = target["executable"]
-    output = (args.output or default_output(plugin, target)).resolve()
-    say(f"building for Python {target['version']} ({target['ext_suffix']}, {target['machine']}) "
-        f"from {python}, with the output reader {reader!r}")
+    target = target_interpreter(args.python, launch) if args.bundle_packages else None
+    output = (args.output or default_output(plugin, target, args.flow is not None, launch)).resolve()
+    if target is not None:
+        say(f"building for Python {target['version']} ({target['ext_suffix']}, "
+            f"{target['machine']}) from {target['executable']}, with the output reader {reader!r}")
+    else:
+        say(f"building without the Python packages: the launcher installs them at the first "
+            f"start, for the output reader {reader!r}")
 
     with tempfile.TemporaryDirectory(prefix="opm-flow-mcp-dist-") as tmp:
         work = Path(tmp)
@@ -534,32 +556,42 @@ def build(args: argparse.Namespace) -> None:
                                   f"uses the plugin needs them at the same place:")
                 flow_lines += [f"    {library}" for library in foreign]
         check_references(servers, stage, args.config.name)
-        site_dir = stage / launch.BUNDLED_PACKAGES.name
-        site_dir.mkdir()
-        packages, missing = install_packages(python, site_dir, work, launch, reader)
-        compile_bytecode(python, stage, site_dir)
-        manifest = {
-            "name": plugin["name"], "version": plugin["version"],
-            "built": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "python": target["python"], "python_version": target["version"],
-            "ext_suffix": target["ext_suffix"], "platform": target["platform"],
-            "machine": target["machine"], "output_reader": reader, "packages": packages,
-            "missing_optional": missing,
-            "flow": flow, "executables": executables,
-        }
-        (stage / launch.BUNDLE_MANIFEST.name).write_text(json.dumps(manifest, indent=2) + "\n")
+        manifest = {"name": plugin["name"], "version": plugin["version"],
+                    "built": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        packages, missing = {}, []
+        if target is not None:
+            python = target["executable"]
+            site_dir = stage / launch.BUNDLED_PACKAGES.name
+            site_dir.mkdir()
+            packages, missing = install_packages(python, site_dir, work, launch, reader)
+            compile_bytecode(python, stage, site_dir)
+            manifest.update({
+                "python": target["python"], "python_version": target["version"],
+                "ext_suffix": target["ext_suffix"], "platform": target["platform"],
+                "machine": target["machine"], "output_reader": reader, "packages": packages,
+                "missing_optional": missing,
+            })
+        if target is not None or flow is not None:  # the launcher reads it at every start
+            manifest.update({"flow": flow, "executables": executables})
+            (stage / launch.BUNDLE_MANIFEST.name).write_text(json.dumps(manifest, indent=2) + "\n")
         files = sorted(p for p in stage.rglob("*") if p.is_file())  # before the server runs in it
         checked_flow = flow if local_runs else None
-        notes = [] if args.no_check else smoke_test(python, stage, servers, work, reader, checked_flow)
+        notes = ([] if target is None or args.no_check
+                 else smoke_test(target["executable"], stage, servers, work, reader, checked_flow))
         say(f"writing {output}")
         write_zip(files, stage, output)
 
     size = output.stat().st_size / 2**20
-    print(f"{output} ({size:.0f} MiB, {len(files)} files)")
-    print(f"  for Python {target['python']} ({target['ext_suffix']}) on {target['platform']} "
-          f"{target['machine']}")
+    print(f"{output} ({size:.1f} MiB, {len(files)} files)")
+    if target is not None:
+        print(f"  for Python {target['python']} ({target['ext_suffix']}) on {target['platform']} "
+              f"{target['machine']}")
     print(f"  output reader: {reader} (\"output_reader\" in {args.config.name})")
-    print(f"  packages: {', '.join(f'{n} {v}' for n, v in packages.items())}")
+    if target is not None:
+        print(f"  packages: {', '.join(f'{n} {v}' for n, v in packages.items())}")
+    else:
+        print("  packages: not bundled; the launcher installs them with pip at the first start "
+              "(--bundle-packages bundles them)")
     for requirement in missing:
         print(f"  NOT bundled: {requirement} (the packages of the output reader {reader!r} could not "
               f"all be installed for this Python and platform)")
@@ -567,15 +599,19 @@ def build(args: argparse.Namespace) -> None:
         print(f"  {line}")
     for note in notes:
         print(f"  {note}")
-    if args.no_check:
+    if target is None:
+        print("  not tested: the server is started only with --bundle-packages")
+    elif args.no_check:
         print("  not tested (--no-check)")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Build a zip of the OPM Flow MCP plugin, with its Python packages installed, "
-                    "for this platform and Python version.",
-        epilog="The zip is for one platform and Python version: those of --python.")
+        description="Build a zip of the OPM Flow MCP plugin with the given mcp.json and "
+                    "configuration file. By default its Python packages are not in it: the "
+                    "launcher installs them with pip at the first start.",
+        epilog="With --bundle-packages the zip is for one platform and Python version: those of "
+               "--python.")
     parser.add_argument("mcp_json", type=Path, help="the mcp.json to put in the plugin")
     parser.add_argument("config", type=Path, help="the server configuration file to put in the "
                         "plugin, under its own name; mcp.json must refer to it as "
@@ -583,14 +619,24 @@ def main() -> None:
                         "says which packages the output tools get")
     parser.add_argument("-o", "--output", type=Path, help="the zip to write (default: dist/"
                         "<name>-<version>-py<X.Y>-<os>-<machine>.zip)")
-    parser.add_argument("--python", default=sys.executable, help="the Python to build for "
-                        "(default: the one running this script)")
     parser.add_argument("--flow", type=Path, metavar="DIR", help="a folder with flow (as bin/flow "
                         "or flow) and what it needs, to bundle as flow/; local.flow_binary in the "
                         "bundled configuration file is set to it, relative to the plugin root")
-    parser.add_argument("--no-check", action="store_true", help="do not start the server from "
-                        "the staged plugin before writing the zip")
+    parser.add_argument("--bundle-packages", action="store_true", help="install the Python "
+                        "packages into the plugin (site-packages/), so that the first start needs "
+                        "neither pip nor network access; the zip is then for one platform and "
+                        "Python version")
+    parser.add_argument("--python", help="with --bundle-packages: the Python to build for "
+                        "(default: the one running this script)")
+    parser.add_argument("--no-check", action="store_true", help="with --bundle-packages: do not "
+                        "start the server from the staged plugin before writing the zip")
     args = parser.parse_args()
+    if not args.bundle_packages:
+        for option, value in (("--python", args.python), ("--no-check", args.no_check)):
+            if value:
+                parser.error(f"{option} only applies with --bundle-packages")
+    elif args.python is None:
+        args.python = sys.executable
     try:
         build(args)
     except BuildError as exc:

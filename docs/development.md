@@ -69,8 +69,8 @@ The other test files:
   from the configuration file and installs the matching requirements file, that it runs a bundled
   plugin without installing anything (unless the bundle has another reader than the
   configuration asks for; it also restores the mode of bundled executables), and that
-  `package-for-dist.py` checks the `mcp.json` it is given and bundles a flow folder with the
-  configuration pointed at it.
+  `package-for-dist.py` checks the `mcp.json` it is given, makes a zip without Python packages
+  by default, and bundles a flow folder with the configuration pointed at it.
 - [test_cluster.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_cluster.py) covers
   the job tools. LSF is tested against a dummy LSF in
   [fake_lsf/](https://github.com/kjetilly/opm-flow-mcp/tree/main/fake_lsf) (`bsub`, `bjobs`,
