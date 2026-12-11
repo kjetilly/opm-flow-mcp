@@ -1,6 +1,7 @@
 """How the server adapts to what is installed: deck validation without opmi (a dry run of flow
-instead), and no output tools without the opm Python package. Needs neither flow nor a cluster:
-flow is a stand-in script.
+instead), and no output tools without the package that reads the output files (opm or resdata,
+as "output_reader" in the configuration file says) or with "output_reader": "none". Needs
+neither flow nor a cluster: flow is a stand-in script.
 """
 
 import asyncio
@@ -90,31 +91,40 @@ def test_validation_falls_back_to_flow(tmp_path: Path, monkeypatch: pytest.Monke
     assert "no_such_opmi" in str(info.value) and "no_such_flow" in str(info.value)
 
 
-async def tools_without_opm(log_file: Path) -> None:
-    # An import hook that refuses `opm` makes `import opm.io.ecl` fail wherever it is looked for,
-    # as if the package were not installed (also when this Python does have it).
-    start = ("import sys\n"
-             "class NoOpm:\n"
-             "    def find_spec(self, name, path=None, target=None):\n"
-             "        if name == 'opm' or name.startswith('opm.'):\n"
-             "            raise ImportError('opm is hidden for this test')\n"
-             "sys.meta_path.insert(0, NoOpm())\n"
-             "from opm_flow_mcp.server import main\nmain()\n")
+async def tools_without_reader(tmp_path: Path, reader: str, hidden: str | None, message: str) -> None:
+    # An import hook that refuses the reader's package makes its import fail wherever it is
+    # looked for, as if the package were not installed (also when this Python does have it).
+    hide = ("import sys\n"
+            "class Hide:\n"
+            "    def find_spec(self, name, path=None, target=None):\n"
+            f"        if name == {hidden!r} or name.startswith({hidden!r} + '.'):\n"
+            "            raise ImportError(name + ' is hidden for this test')\n"
+            "sys.meta_path.insert(0, Hide())\n") if hidden else ""
+    start = hide + "from opm_flow_mcp.server import main\nmain()\n"
+    log_file = tmp_path / "server.log"
+    config = tmp_path / "config.json"
+    config.write_text(f'{{"output_reader": "{reader}"}}')
     params = StdioServerParameters(command=sys.executable, args=["-c", start], cwd=str(HERE),
-                                   env={"OPM_MCP_LOG_FILE": str(log_file)})
+                                   env={"OPM_MCP_LOG_FILE": str(log_file), "OPM_MCP_CONFIG": str(config)})
     async with Client(params) as client:
         names = {t.name for t in (await client.list_tools()).tools}
         assert not names & OUTPUT_TOOLS, names & OUTPUT_TOOLS
         assert {"validate_deck", "run_deck", "simulation_status", "submit_job", "job_status"} <= names
         assert "THE OUTPUT TOOLS ARE NOT AVAILABLE" in client.instructions
-        assert "plot_summary" in client.instructions and "opm Python package" in client.instructions
+        assert "plot_summary" in client.instructions and message in client.instructions
         missing = await client.call_tool("plot_summary", {"keys": ["FOPR"], "case_path": "X"})
         assert missing.is_error
     assert "output tools" in log_file.read_text()
 
 
-def test_output_tools_are_withdrawn_without_opm(tmp_path: Path) -> None:
-    asyncio.run(tools_without_opm(tmp_path / "server.log"))
+@pytest.mark.parametrize("reader, hidden, message", [
+    ("opm", "opm", "the opm Python package"),
+    ("resdata", "resdata", "the resdata Python package"),
+    ("none", None, 'the configuration file switches them off ("output_reader": "none")'),
+])
+def test_output_tools_are_withdrawn_without_their_reader(tmp_path: Path, reader: str, hidden: str | None,
+                                                         message: str) -> None:
+    asyncio.run(tools_without_reader(tmp_path, reader, hidden, message))
 
 
 def test_relative_flow_binary_is_relative_to_the_plugin_root(monkeypatch: pytest.MonkeyPatch) -> None:

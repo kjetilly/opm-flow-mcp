@@ -112,17 +112,22 @@ including runs started by hand, from a script or on CI.
 
 ## Reading the output files
 
-The output tools read flow's binary output with `opm.io.ecl` from the opm-common Python bindings.
-(numpy, matplotlib and `opm` are optional packages, the `results` extra; without them the server
-does not offer the output tools.)
+The output tools read flow's binary output with the package that `output_reader` in the
+[configuration file](configuration.md#output_reader) names: `opm.io.ecl` from the opm-common
+Python bindings (`"opm"`, the default) or [resdata](https://github.com/equinor/resdata)
+(`"resdata"`). [readers.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/readers.py)
+gives both the interface of `opm.io.ecl`, so the tools return the same results with either.
+(The reader, numpy and matplotlib are optional packages, the `opm` and `resdata` extras; without
+them the server does not offer the output tools, and neither does it with `"none"`.)
 Grid geometry is computed from `COORD`/`ZCORN` with numpy, and plots are drawn with matplotlib's
 object API (no pyplot state, so the tools are thread-safe).
 
-The `opm` package is looked for in this order: the directories in `OPM_PYTHON_PATH`
-(default `../build/opm-common/python`, the build tree next to this project), then an installed
-`opm` package. When neither can be imported at start-up, the server does not offer the five
-output tools at all, and its instructions tell the model that they are unavailable and why.
-Validation, runs and jobs are unaffected.
+With `"opm"`, the `opm` package is looked for in this order: the directories in
+`OPM_PYTHON_PATH` (default `../build/opm-common/python`, the build tree next to this project),
+then an installed `opm` package. With `"resdata"`, it is the installed `resdata` package. When
+the reader cannot be imported at start-up, the server does not offer the five output tools at
+all, and its instructions tell the model that they are unavailable and why. Validation, runs and
+jobs are unaffected. resdata reads summaries from `SMSPEC`/`UNSMRY` only, not from `ESMRY`.
 
 A tool finds the output files from a `run_id`, from `deck_path` (+ `output_dir`), or from
 `case_path`: any output file (`/out/CASE.UNRST`), the case base path, or a directory with one

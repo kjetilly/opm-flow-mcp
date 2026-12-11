@@ -23,7 +23,7 @@ flowchart LR
         Invoke["_invoke()<br/>logging + worker thread"]
         Runs[("RUNS registry<br/>run_id → process")]
         Parser["DBG / PRT / opmi<br/>output parsers"]
-        Results["results.py<br/>opm.io.ecl + numpy + matplotlib"]
+        Results["results.py + readers.py<br/>opm.io.ecl or resdata<br/>+ numpy + matplotlib"]
         Tools --> Invoke
         Invoke --> Runs
         Invoke --> Parser
@@ -65,11 +65,15 @@ flowchart LR
 - **Parsers.** [simulation/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/simulation)
   reads what opmi prints and flow's `.DBG` and `.PRT` log files.
 - **Results.** [results.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/results.py)
-  reads the binary output files with `opm.io.ecl` and draws plots with matplotlib.
+  reads the binary output files through
+  [readers.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/readers.py), with
+  `opm.io.ecl` or resdata as `output_reader` in the configuration says, and draws plots with
+  matplotlib.
 - **Jobs.** The job tools go through `Cluster`, which is described in [Jobs and clusters](clusters.md).
 
 At start-up `main()` reads the command line and the configuration, sets up logging, and shapes
-the server to what it finds: without the `opm` package it withdraws the output tools, with local
+the server to what it finds: without the configured output reader (or with `output_reader`
+`"none"`) it withdraws the output tools, with local
 runs switched off it withdraws `run_deck` and `cancel_run`, and it appends a sentence to the server's instructions
 that tells the model where simulations run. Only then does it start answering on stdio.
 

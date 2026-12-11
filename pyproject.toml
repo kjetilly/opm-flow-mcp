@@ -9,12 +9,19 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The output tools (output_inventory, extract_*, plot_*): opm.io.ecl reads the result files
-# (OPM_PYTHON_PATH can point at a build tree instead), numpy and matplotlib compute and plot.
-results = [
+# The output tools (output_inventory, extract_*, plot_*): a reader of the result files, chosen
+# with "output_reader" in the configuration file, and numpy and matplotlib to compute and plot.
+# `opm`: opm.io.ecl (OPM_PYTHON_PATH can point at a build tree instead). `resdata`: resdata.
+# Keep in sync with requirements-opm.txt and requirements-resdata.txt.
+opm = [
     "matplotlib>=3.11.2",
     "numpy>=2.5.4",
     "opm>=2025.10",
+]
+resdata = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.4",
+    "resdata>=7.0",
 ]
 
 [dependency-groups]

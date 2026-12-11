@@ -18,10 +18,11 @@ file does not stop the server: its instructions carry a warning, and every tool 
 reports the error in full.
 
 [config.example.json](https://github.com/kjetilly/opm-flow-mcp/blob/main/config.example.json)
-has every key. The file has two optional sections:
+has every key. The file has three optional top-level keys:
 
 ```json
 {
+  "output_reader": "opm",
   "local": {
     "enabled": true,
     "flow_binary": "/usr/bin/flow"
@@ -50,6 +51,25 @@ has every key. The file has two optional sections:
 |---|---|
 | `enabled` | `true` by default. With `false` only cluster runs are possible: the `run_deck` and `cancel_run` tools are not offered at all, and `flow_options` describes the cluster's flow. Needs a `cluster` section. |
 | `flow_binary` | Path of flow on this machine. Takes precedence over `OPM_FLOW_BINARY`. A relative path with a directory part, such as `flow/bin/flow`, is relative to the plugin root (the directory that holds `opm_flow_mcp/`; that is how a [bundled flow](packaging.md#bundling-flow) is found); a bare name such as `flow` is looked up on `PATH`. |
+
+### `output_reader`
+
+`output_reader` says which Python package reads flow's output files for the output tools
+(`output_inventory`, `extract_*`, `plot_*`; see
+[Reading the output files](simulations.md#reading-the-output-files)):
+
+| Value | Meaning |
+|---|---|
+| `"opm"` | The default. `opm.io.ecl` from the opm-common Python bindings: the `opm` package, or a build tree (`OPM_PYTHON_PATH`). Reads `ESMRY` summaries too. |
+| `"resdata"` | [resdata](https://github.com/equinor/resdata). Has wheels where `opm` has none and needs no Homebrew libraries on macOS; reads `SMSPEC`/`UNSMRY` summaries, not `ESMRY`. |
+| `"none"` | No output tools: the server does not offer them, and the launcher installs no packages for them. |
+
+The [launcher](packaging.md#the-launcher) reads the same file and installs
+`requirements-<reader>.txt` (the reader, numpy and matplotlib) with `--install-only` as well as
+on a normal start, and installs again when the value changes. `package-for-dist.py` bundles the
+packages of the reader the bundled configuration file names. When the reader or numpy or
+matplotlib cannot be imported, the server does not offer the output tools, and its instructions
+say why. A broken configuration file counts as `"opm"`.
 
 ### Local, cluster or both
 
@@ -100,7 +120,7 @@ otherwise.
 | `OPM_MCP_LOG_FILE` | The log file. Default: `logs/opm_flow_mcp.log` in the data directory. It rotates at 10 MB and keeps 5 old files. |
 | `OPM_MCP_LOG_LEVEL` | `INFO` by default. `DEBUG` also logs full tool results and opmi's stderr. |
 | `OPM_MCP_JOB_STORE` | Where submitted jobs are remembered. Default: `opm_flow_mcp_jobs.json` next to the log file. |
-| `OPM_PYTHON_PATH` | Where to find the `opm` Python package, as a list separated by `os.pathsep`. Default: `../build/opm-common/python`. |
+| `OPM_PYTHON_PATH` | Where to find the `opm` Python package (with `output_reader` `"opm"`), as a list separated by `os.pathsep`. Default: `../build/opm-common/python`. |
 
 ### How flow and opmi are found
 

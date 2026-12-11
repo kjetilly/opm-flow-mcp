@@ -12,16 +12,26 @@ or newer that has the `venv` module. It:
 1. creates a virtual environment in a data directory,
 2. runs `pip install -r requirements.txt` in it
    ([requirements.txt](https://github.com/kjetilly/opm-flow-mcp/blob/main/requirements.txt):
-   `mcp`), then tries
-   [requirements-optional.txt](https://github.com/kjetilly/opm-flow-mcp/blob/main/requirements-optional.txt)
-   (`opm`, `numpy` and `matplotlib`, for the output tools) in one pip command, so all of it or
-   nothing is installed, and only warns if that fails,
+   `mcp`), then tries the packages of the output tools for the
+   [`output_reader`](configuration.md#output_reader) of the configuration file:
+   [requirements-opm.txt](https://github.com/kjetilly/opm-flow-mcp/blob/main/requirements-opm.txt)
+   (`opm`, `numpy` and `matplotlib`; the default) or
+   [requirements-resdata.txt](https://github.com/kjetilly/opm-flow-mcp/blob/main/requirements-resdata.txt)
+   (`resdata`, `numpy` and `matplotlib`), in one pip command, so all of it or nothing is
+   installed, and only warns if that fails. With `"none"` it installs nothing more,
 3. starts `python -m opm_flow_mcp` with that environment, with `OPM_MCP_DATA_DIR` set to the data
    directory.
 
-Steps 1 and 2 run only when a requirements file or the Python version has changed. Everything the
-launcher and pip print goes to stderr and to `install.log` in the data directory, never to
-stdout, which belongs to the MCP protocol.
+The launcher reads the configuration file the server will read: `--config`, else
+`OPM_MCP_CONFIG`, else `config.json` in the data directory. If that file cannot be read or has a
+bad `output_reader`, it warns and installs for the default, `opm` (the server then reports the
+broken file). `--install-only` and `--reinstall` follow the same file, so give them the same
+`--config` as the server command.
+
+Steps 1 and 2 run only when a requirements file, the output reader or the Python version has
+changed; the virtual environment is then made anew, so a change of reader also removes the
+packages of the old one. Everything the launcher and pip print goes to stderr and to
+`install.log` in the data directory, never to stdout, which belongs to the MCP protocol.
 
 The data directory is `--data-dir`, else `$OPM_MCP_DATA_DIR`, else a per-user directory:
 `~/.local/share/opm-flow-mcp` (or `$XDG_DATA_HOME/opm-flow-mcp`),
@@ -64,8 +74,10 @@ time either takes.
 The zip goes to `dist/opm-flow-mcp-<version>-py<X.Y>-<os>-<machine>.zip` (or `-o FILE`). Its top
 level is the plugin root: `plugin.json`, the given `mcp.json`, the configuration file under its
 own name, `scripts/launch.py`, `opm_flow_mcp/`, and `site-packages/` with everything from
-`requirements.txt` and, where pip finds a wheel, `requirements-optional.txt`. `bundle.json`
-records what `site-packages/` was built for and the version of every package. `mcp.json` must
+`requirements.txt` and, where pip finds wheels, `requirements-<reader>.txt` for the
+`output_reader` of the configuration file (`opm` by default, `resdata`, or nothing with
+`"none"`). `bundle.json` records what `site-packages/` was built for, the output reader, and the
+version of every package. `mcp.json` must
 pass the configuration file to the launcher as `${PLUGIN_ROOT}/<its name>`, for example
 `"--config", "${PLUGIN_ROOT}/local-config.json"`. The script refuses an `mcp.json` that does not,
 or that refers to any other `${PLUGIN_ROOT}/...` file the plugin does not have.
@@ -76,15 +88,17 @@ version and platform they were built for. The script builds for the Python that 
 out. At start-up the launcher uses the bundled packages with the Python that runs it if they fit.
 Otherwise it looks for `pythonX.Y` on `PATH` (`py -X.Y` on Windows), so a `python3` of another
 version still works when the right one is installed. Only when neither fits does it warn and fall
-back to installing with pip, as without a bundle. The server then runs with `python -S`, on the
-bundled packages only, unaffected by whatever else that Python has installed.
+back to installing with pip, as without a bundle. It also falls back to pip when the
+configuration file the server gets asks for another output reader than the bundle has (a bundle
+without output tools, `"none"`, is never a reason to). The server then runs with `python -S`, on
+the bundled packages only, unaffected by whatever else that Python has installed.
 
 The script installs the packages into a scratch virtual environment, which needs network access
 for pip. It copies them into the plugin without pip itself and precompiles them (hash-checked
 `.pyc`, so nothing is written into the installed plugin at run time). Before it writes the zip,
 it starts the server from the staged plugin with the `mcp.json` entry and checks that the server
-answers and that the configuration file loads; `--no-check` skips this. The summary lists the
-bundled packages and warns when the output tools would be missing.
+answers and that the configuration file loads; `--no-check` skips this. The summary names the
+output reader, lists the bundled packages and warns when the output tools would be missing.
 
 ### Bundling flow
 
@@ -106,11 +120,18 @@ suite-sparse and MPI on macOS; an installation made relocatable (RPATH `$ORIGIN`
 `@loader_path`) links to none. The smoke test also checks that the server uses the bundled flow,
 by asking it for flow's options, and reports whether flow runs on the build machine.
 
-## The `opm` package
+## The output readers: `opm` and `resdata`
 
-`output_inventory`, `extract_*` and `plot_*` need `opm.io.ecl` from the `opm` package (see
+`output_inventory`, `extract_*` and `plot_*` need a reader of the output files (see
 [Reading the output files](simulations.md#reading-the-output-files)), and numpy and matplotlib,
-which are installed only together with it. PyPI has no `opm` wheel for
-every Python version (none for 3.15 at the time of writing; 3.12 works). On macOS the `opm` wheel
-from PyPI links against Homebrew libraries, so it also needs `brew install cjson fmt`, on every
-Mac that uses the plugin, bundled or not. On Linux the wheel is self-contained.
+which are installed only together with it. `output_reader` in the configuration file picks it.
+
+- **`opm`** (the default): `opm.io.ecl` from the `opm` package. PyPI has no `opm` wheel for every
+  Python version (none for 3.15 at the time of writing; 3.12 works). On macOS the `opm` wheel
+  from PyPI links against Homebrew libraries, so it also needs `brew install cjson fmt`, on every
+  Mac that uses the plugin, bundled or not. On Linux the wheel is self-contained.
+- **`resdata`**: Equinor's resdata package. Its wheels are self-contained on macOS and Linux, but
+  it brings pandas and scipy along, so a bundle with it is about twice as large (a macOS arm64
+  zip for Python 3.13 was 108 MiB, against 55 MiB with opm). It reads summaries from
+  `SMSPEC`/`UNSMRY`, not from `ESMRY`.
+- **`none`**: no reader, no numpy or matplotlib, and no output tools.

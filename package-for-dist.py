@@ -13,15 +13,18 @@ that a client such as Claude or Codex can install as it is. It holds:
                              ${PLUGIN_ROOT}/<name>, e.g. "--config", "${PLUGIN_ROOT}/config.json"
     scripts/launch.py        the launcher, which finds bundle.json and runs the server on site-packages/
     opm_flow_mcp/            the server
-    site-packages/           requirements.txt and, where pip finds a wheel, requirements-optional.txt
+    site-packages/           requirements.txt and, where pip finds a wheel, requirements-<reader>.txt
+                             for the output tools, <reader> being "output_reader" in CONFIG_JSON
+                             ("opm" by default, "resdata", or "none" for no output tools)
     flow/                    with --flow DIR: a copy of DIR. local.flow_binary in the bundled
                              configuration file is set to the flow executable in it, relative to
                              the plugin root (flow/bin/flow), which is how the server reads it
-    bundle.json              what site-packages/ was built for (Python version, ABI, processor),
-                             the version of every package in it, and the bundled executables
+    bundle.json              what site-packages/ was built for (Python version, ABI, processor,
+                             output reader), the version of every package in it, and the
+                             bundled executables
     requirements*.txt        for the launcher's fallback (pip install) on an interpreter they do not fit
 
-Compiled packages (numpy, matplotlib, pydantic-core, opm, ...) work only with the Python version
+Compiled packages (numpy, matplotlib, pydantic-core, opm, resdata, ...) work only with the Python version
 and platform they were built for: those of --python (default: the Python that runs this script).
 Build one zip per platform and Python version. At start-up the launcher uses the bundled packages
 with the Python that runs it if they fit, else with pythonX.Y from PATH (`py -X.Y` on Windows), and
@@ -62,8 +65,8 @@ from types import ModuleType
 HERE = Path(__file__).resolve().parent
 LAUNCHER = HERE / "scripts" / "launch.py"
 PACKAGE = "opm_flow_mcp"
-COPIED = ["plugin.json", "README.md", "LICENSE", "requirements.txt", "requirements-optional.txt",
-          "scripts/launch.py"]
+COPIED = ["plugin.json", "README.md", "LICENSE", "requirements.txt", "requirements-opm.txt",
+          "requirements-resdata.txt", "scripts/launch.py"]
 PLUGIN_ROOT = "${PLUGIN_ROOT}"
 PLUGIN_DATA = "${PLUGIN_DATA}"
 ROOT_REFERENCE = re.compile(r"\$\{PLUGIN_ROOT\}[/\\]([^\s\"']+)")
@@ -268,19 +271,27 @@ def bundle_config(config: dict, flow: str) -> str | None:
     return previous
 
 
-def install_packages(python: str, site_dir: Path, work: Path, launch: ModuleType
+def output_reader(config: dict, path: Path, launch: ModuleType) -> str:
+    """"output_reader" of the configuration file, which says what the output tools need."""
+    try:
+        return launch.reader_from_config(config)
+    except ValueError as exc:
+        raise BuildError(f"the server configuration {path}: {exc}") from None
+
+
+def install_packages(python: str, site_dir: Path, work: Path, launch: ModuleType, reader: str
                      ) -> tuple[dict[str, str], list[str]]:
     """Install the requirements as the launcher does (requirements.txt, then all of
-    requirements-optional.txt in one pip command, skipped as a whole when it fails) into a scratch virtual
-    environment, and copy that environment's site-packages to site_dir. Returns the installed
-    distributions and the optional requirements that could not be installed."""
+    requirements-<reader>.txt in one pip command, skipped as a whole when it fails) into a
+    scratch virtual environment, and copy that environment's site-packages to site_dir. Returns
+    the installed distributions and the optional requirements that could not be installed."""
     venv = work / "venv"
     run([python, "-m", "venv", str(venv)], "creating a build environment")
     vpython = str(launch.venv_python(venv))
     pip = [vpython, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile"]
     run([*pip, "-r", str(HERE / "requirements.txt")], "installing requirements.txt")
     missing = []
-    optional = launch.optional_requirements()
+    optional = launch.optional_requirements(reader)
     if optional and run([*pip, *optional], f"installing {' '.join(optional)}", check=False).returncode != 0:
         say(f"WARNING: the optional packages {', '.join(optional)} could not be installed for this "
             f"Python and platform; the plugin will work without the output tools that need them")
@@ -393,7 +404,7 @@ def check_flow(session: StdioSession, stage: Path, flow: str) -> str:
     return f"the server runs the bundled flow ({answer['num_options_total']} options)"
 
 
-def smoke_test(python: str, stage: Path, servers: dict[str, dict], work: Path,
+def smoke_test(python: str, stage: Path, servers: dict[str, dict], work: Path, reader: str,
                flow: str | None = None) -> list[str]:
     """Start every server of mcp.json that runs the launcher, as a client would but with
     `python` as the interpreter, list its tools and, if flow is bundled (and local runs are on),
@@ -443,12 +454,14 @@ def smoke_test(python: str, stage: Path, servers: dict[str, dict], work: Path,
         notes.append(f"server {name!r} started and offers {len(names)} tools: {', '.join(names)}")
         if flow_note:
             notes.append(flow_note)
-        if NO_OUTPUT_TOOLS in instructions:
+        if NO_OUTPUT_TOOLS in instructions and reader == "none":
+            notes.append(f"server {name!r} offers no output tools: \"output_reader\" is \"none\"")
+        elif NO_OUTPUT_TOOLS in instructions:
             reason = next((line.split(":", 1)[1].strip() for line in stderr_text.splitlines()
                            if line.startswith(OUTPUT_TOOLS_REASON)), "see the server's log")
             notes.append(f"WARNING: server {name!r} cannot offer the output tools, because "
-                         f"opm.io.ecl does not import: {reason[:600]}")
-            if "Library not loaded: /opt/homebrew" in reason:
+                         f"{reader} does not import: {reason[:600]}")
+            if reader == "opm" and "Library not loaded: /opt/homebrew" in reason:
                 notes.append("The opm wheel for macOS links against Homebrew libraries: run "
                              "`brew install cjson fmt` here and on every Mac that uses the plugin.")
     if tested == 0:
@@ -479,6 +492,7 @@ def build(args: argparse.Namespace) -> None:
     mcp = read_json(args.mcp_json, "MCP configuration")
     servers = mcp_servers(mcp, args.mcp_json)
     config = read_json(args.config, "server configuration")
+    reader = output_reader(config, args.config, launch)
     reserved = {*(name.split("/")[0] for name in COPIED), "mcp.json", PACKAGE, FLOW_DIR,
                 launch.BUNDLE_MANIFEST.name, launch.BUNDLED_PACKAGES.name}
     if args.config.name in reserved:
@@ -488,7 +502,7 @@ def build(args: argparse.Namespace) -> None:
     python = target["executable"]
     output = (args.output or default_output(plugin, target)).resolve()
     say(f"building for Python {target['version']} ({target['ext_suffix']}, {target['machine']}) "
-        f"from {python}")
+        f"from {python}, with the output reader {reader!r}")
 
     with tempfile.TemporaryDirectory(prefix="opm-flow-mcp-dist-") as tmp:
         work = Path(tmp)
@@ -522,20 +536,21 @@ def build(args: argparse.Namespace) -> None:
         check_references(servers, stage, args.config.name)
         site_dir = stage / launch.BUNDLED_PACKAGES.name
         site_dir.mkdir()
-        packages, missing = install_packages(python, site_dir, work, launch)
+        packages, missing = install_packages(python, site_dir, work, launch, reader)
         compile_bytecode(python, stage, site_dir)
         manifest = {
             "name": plugin["name"], "version": plugin["version"],
             "built": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "python": target["python"], "python_version": target["version"],
             "ext_suffix": target["ext_suffix"], "platform": target["platform"],
-            "machine": target["machine"], "packages": packages, "missing_optional": missing,
+            "machine": target["machine"], "output_reader": reader, "packages": packages,
+            "missing_optional": missing,
             "flow": flow, "executables": executables,
         }
         (stage / launch.BUNDLE_MANIFEST.name).write_text(json.dumps(manifest, indent=2) + "\n")
         files = sorted(p for p in stage.rglob("*") if p.is_file())  # before the server runs in it
         checked_flow = flow if local_runs else None
-        notes = [] if args.no_check else smoke_test(python, stage, servers, work, checked_flow)
+        notes = [] if args.no_check else smoke_test(python, stage, servers, work, reader, checked_flow)
         say(f"writing {output}")
         write_zip(files, stage, output)
 
@@ -543,9 +558,11 @@ def build(args: argparse.Namespace) -> None:
     print(f"{output} ({size:.0f} MiB, {len(files)} files)")
     print(f"  for Python {target['python']} ({target['ext_suffix']}) on {target['platform']} "
           f"{target['machine']}")
+    print(f"  output reader: {reader} (\"output_reader\" in {args.config.name})")
     print(f"  packages: {', '.join(f'{n} {v}' for n, v in packages.items())}")
     for requirement in missing:
-        print(f"  NOT bundled: {requirement} (the optional packages could not all be installed for this Python and platform)")
+        print(f"  NOT bundled: {requirement} (the packages of the output reader {reader!r} could not "
+              f"all be installed for this Python and platform)")
     for line in flow_lines:
         print(f"  {line}")
     for note in notes:
@@ -562,7 +579,8 @@ def main() -> None:
     parser.add_argument("mcp_json", type=Path, help="the mcp.json to put in the plugin")
     parser.add_argument("config", type=Path, help="the server configuration file to put in the "
                         "plugin, under its own name; mcp.json must refer to it as "
-                        "${PLUGIN_ROOT}/<name>")
+                        "${PLUGIN_ROOT}/<name>. Its \"output_reader\" (opm, resdata or none) "
+                        "says which packages the output tools get")
     parser.add_argument("-o", "--output", type=Path, help="the zip to write (default: dist/"
                         "<name>-<version>-py<X.Y>-<os>-<machine>.zip)")
     parser.add_argument("--python", default=sys.executable, help="the Python to build for "

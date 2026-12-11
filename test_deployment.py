@@ -30,8 +30,9 @@ Settings (environment variables, all optional):
 
 Each step is reported as PASS, FAIL or SKIP with the reason; a step is skipped when the setup
 makes it impossible (for example run_deck when local runs are disabled, or the output tools when
-the output files of the cluster are not visible from this machine, or when the opm Python
-package is not installed, in which case the server does not offer the output tools). The full error text of a
+the output files of the cluster are not visible from this machine, or when the output reader
+(opm or resdata) is not installed or "output_reader" is "none", in which case the server does not
+offer the output tools). The full error text of a
 failing tool is printed. The exit code is 1 if any step failed.
 """
 
@@ -58,7 +59,7 @@ ALL_TOOLS = {"validate_deck", "run_deck", "simulation_status", "simulation_resul
 OPTIONAL_TOOLS = {
     "run_deck": "local runs are disabled in the configuration",
     "cancel_run": "local runs are disabled in the configuration",
-    **{name: "the opm Python package is not installed in the server's environment"
+    **{name: "the output reader is not installed in the server's environment, or output_reader is none"
        for name in ("output_inventory", "extract_summary", "extract_cell_data", "plot_cell_property",
                     "plot_summary")},
 }

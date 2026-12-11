@@ -1,21 +1,17 @@
 """
 Reading, extracting and plotting OPM Flow output files (EGRID, INIT, UNRST, SMSPEC/UNSMRY).
 
-The binary files are read with the opm-common Python bindings (`opm.io.ecl`), which are
-built into build/opm-common/python when the build is configured with
--DOPM_ENABLE_PYTHON=ON. Grid geometry is computed from COORD/ZCORN with numpy, and plots
-are drawn with matplotlib's object API (no pyplot state, so tools are thread-safe).
+The binary files are read with the package that output_reader in the configuration file names
+(readers.py): the opm-common Python bindings (`opm.io.ecl`, from the `opm` package or a build
+tree), or resdata. Grid geometry is computed from COORD/ZCORN with numpy, and plots are drawn
+with matplotlib's object API (no pyplot state, so tools are thread-safe).
 
 All functions take an `arguments` dict, return JSON-serialisable dicts and raise
 ToolError on bad input, matching the tool implementations in opm_flow_mcp.py.
 
-numpy, matplotlib and opm are optional packages (the `results` extra): this module can be
-imported without them, and the server offers the output tools only when all three are there
-(see require_packages).
-
-Configuration (environment variables):
-  OPM_PYTHON_PATH   directories holding the `opm` package, separated by os.pathsep
-                    (default: ../build/opm-common/python relative to this file)
+numpy, matplotlib and the reader are optional packages (the `opm` and `resdata` extras): this
+module can be imported without them, and the server offers the output tools only when all
+three are there (see require_packages).
 """
 
 from __future__ import annotations
@@ -27,74 +23,43 @@ import importlib.util
 import io
 import json
 import math
-import os
 import sys
 from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import readers, settings
+
 try:
     import numpy as np
-except ImportError:  # optional: installed with opm and matplotlib (the `results` extra)
+except ImportError:  # optional: installed with the reader and matplotlib
     np = None
-
-HERE = Path(__file__).resolve().parent
-DEFAULT_OPM_PYTHON = HERE.parent.parent / "build" / "opm-common" / "python"
 
 # Above this many numbers, results must go to output_file instead of the tool response.
 DEFAULT_MAX_INLINE_VALUES = 20000
 
 # ---------------------------------------------------------------------------
-# opm.io.ecl import
+# The reader of the output files
 # ---------------------------------------------------------------------------
 
-_ecl = None
 
-
-def opm_ecl():
-    """Import opm.io.ecl, adding the build tree's python directory to sys.path if needed."""
-    global _ecl
-    if _ecl is not None:
-        return _ecl
+def reader() -> readers.OpmReader | readers.ResdataReader:
+    """The configured reader (output_reader), with numpy, which every output tool needs."""
+    name = settings.output_reader()
     if np is None:
         raise ToolError(
             f"numpy is not installed in this server's Python ({sys.executable}). The output tools "
-            f"need opm, numpy and matplotlib: `pip install opm numpy matplotlib`.")
-    paths = os.environ.get("OPM_PYTHON_PATH") or str(DEFAULT_OPM_PYTHON)
-    added = []
-    for p in reversed([p for p in paths.split(os.pathsep) if p]):
-        p = str(Path(p).expanduser().resolve())
-        if p not in sys.path and Path(p).is_dir():
-            sys.path.insert(0, p)
-            added.append(p)
-    try:
-        import opm.io.ecl as ecl  # noqa: PLC0415
-    except ImportError as first:
-        # The build tree may be built for another Python version: fall back to an installed
-        # `opm` package (pip install opm) before giving up.
-        for p in added:
-            sys.path.remove(p)
-        for name in [m for m in sys.modules if m == "opm" or m.startswith("opm.")]:
-            del sys.modules[name]
-        try:
-            import opm.io.ecl as ecl  # noqa: PLC0415
-        except ImportError as exc:
-            raise ToolError(
-                f"Could not import the opm-common Python bindings (opm.io.ecl): {exc}. Install them "
-                f"into this server's Python ({sys.executable}) with `pip install opm` (on macOS the "
-                f"wheel also needs `brew install cjson fmt`), or build them (-DOPM_ENABLE_PYTHON=ON "
-                f"-DPython3_EXECUTABLE=<this python>, `ninja opmcommon_python`) and set "
-                f"OPM_PYTHON_PATH (searched: {paths}; error from there: {first})."
-            ) from exc
-    _ecl = ecl
-    return ecl
+            f"need {name if name != 'none' else 'a reader'}, numpy and matplotlib: "
+            f"`pip install {name if name != 'none' else 'opm'} numpy matplotlib`.")
+    return readers.load(name)
 
 
 def require_packages() -> None:
-    """Raise ToolError unless the optional packages of the output tools (opm, numpy and
-    matplotlib) can be imported. matplotlib is only looked up, not imported (it is slow)."""
-    opm_ecl()
+    """Raise ToolError unless the optional packages of the output tools (the configured reader,
+    numpy and matplotlib) can be imported. matplotlib is only looked up, not imported (it is
+    slow)."""
+    name = reader().name
     try:
         found = importlib.util.find_spec("matplotlib") is not None
     except ImportError:
@@ -102,7 +67,7 @@ def require_packages() -> None:
     if not found:
         raise ToolError(
             f"matplotlib is not installed in this server's Python ({sys.executable}). The output "
-            f"tools need opm, numpy and matplotlib: `pip install opm numpy matplotlib`.")
+            f"tools need {name}, numpy and matplotlib: `pip install {name} numpy matplotlib`.")
 
 
 # ---------------------------------------------------------------------------
@@ -158,8 +123,7 @@ class Grid:
     """Corner-point grid from an EGRID file: dimensions, ACTNUM and all cell corners."""
 
     def __init__(self, path: Path):
-        ecl = opm_ecl()
-        f = ecl.EclFile(str(path))
+        f = reader().open_file(path)
         if "GRIDHEAD" not in f or "COORD" not in f or "ZCORN" not in f:
             raise ToolError(f"{path} has no corner-point grid (GRIDHEAD/COORD/ZCORN)")
         head = f["GRIDHEAD"]
@@ -306,9 +270,9 @@ class Results:
             raise ToolError(f"No output files found for case {base} "
                             f"(looked for {base.name}.EGRID/.INIT/.UNRST/.SMSPEC in {base.parent})")
         self.grid = Grid(_file(base, ".EGRID")) if need_grid else None  # type: ignore[arg-type]
-        ecl = opm_ecl()
-        self._init = ecl.EclFile(self.files["INIT"]) if "INIT" in self.files else None
-        self._rst = ecl.ERst(self.files["UNRST"]) if "UNRST" in self.files else None
+        read = reader()
+        self._init = read.open_file(Path(self.files["INIT"])) if "INIT" in self.files else None
+        self._rst = read.open_restart(Path(self.files["UNRST"])) if "UNRST" in self.files else None
         self.unit_system: str | None = None
         if self._init is not None and "INTEHEAD" in self._init:
             self.unit_system = UNIT_SYSTEMS.get(int(self._init["INTEHEAD"][2]))
@@ -412,13 +376,16 @@ class Results:
 
 
 def _summary(base: Path):
-    ecl = opm_ecl()
-    smspec = _file(base, ".SMSPEC", required=False)
-    esmry = _file(base, ".ESMRY", required=False)
-    src = smspec or esmry
-    if src is None:
-        raise ToolError(f"No summary output (SMSPEC/ESMRY) found for {base}")
-    return ecl.ESmry(str(src))
+    read = reader()
+    for suffix in read.summary_suffixes:
+        src = _file(base, suffix, required=False)
+        if src is not None:
+            return read.open_summary(src)
+    if read.name != "opm" and _file(base, ".ESMRY", required=False):
+        raise ToolError(f"{base} has summary output only as ESMRY, which {read.name} cannot read; "
+                        f"run flow so that it writes SMSPEC/UNSMRY, or use \"output_reader\": \"opm\"")
+    raise ToolError(f"No summary output ({'/'.join(s.lstrip('.') for s in read.summary_suffixes)}) "
+                    f"found for {base}")
 
 
 def expand_keys(smry: Any, keys: list[str]) -> list[str]:

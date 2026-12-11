@@ -1,4 +1,5 @@
 {
+  "output_reader": "opm",
   "local": {
     "enabled": true,
     "flow_binary": "/usr/bin/flow"

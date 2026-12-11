@@ -38,6 +38,13 @@ site, or build it as described in [Development](development.md#building-this-doc
    :members:
 ```
 
+### `opm_flow_mcp.readers`
+
+```{eval-rst}
+.. automodule:: opm_flow_mcp.readers
+   :members:
+```
+
 ## Tool implementations
 
 ```{eval-rst}

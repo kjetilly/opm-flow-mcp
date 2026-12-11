@@ -53,8 +53,9 @@ default_role = "literal"
 autodoc_member_order = "bysource"
 autodoc_typehints = "description"
 autodoc_default_options = {"show-inheritance": True}
-# opm.io.ecl is optional at run time and not installed to build the documentation.
-autodoc_mock_imports = ["opm"]
+# The output readers (opm.io.ecl, resdata) are optional at run time and not installed to build
+# the documentation.
+autodoc_mock_imports = ["opm", "resdata"]
 
 html_theme = "furo"
 html_title = f"{project} {release}"

@@ -62,10 +62,12 @@ jobs need `bash`.
 
 2. Install the dependencies. The launcher, `scripts/launch.py`, creates its own virtual
    environment and installs into it; it also does this on its first start, but that can take
-   longer than a client waits for a server, so do it once by hand:
+   longer than a client waits for a server, so do it once by hand, with the
+   [configuration file](#configure) the server will use, if you have one (its `output_reader`
+   says which package [reads the output files](#the-output-tools-need-a-reader-opm-or-resdata)):
 
    ```sh
-   python3 /path/to/opm-flow-mcp/scripts/launch.py --install-only
+   python3 /path/to/opm-flow-mcp/scripts/launch.py --install-only --config /path/to/config.json
    ```
 
 3. Register the server with your MCP client, as below.
@@ -108,31 +110,41 @@ Only Claude Code has been tested from the client side; the others start the same
 
 | Option | Meaning |
 | --- | --- |
-| `--config FILE` | The server's [configuration file](#configure). Wins over `OPM_MCP_CONFIG`. |
+| `--config FILE` | The server's [configuration file](#configure). Wins over `OPM_MCP_CONFIG`. Its `output_reader` also says what the launcher installs for the output tools. |
 | `--data-dir DIR` | Where the virtual environment, `install.log`, the server's `logs/` and the job store go. Default: `$OPM_MCP_DATA_DIR`, else `~/.local/share/opm-flow-mcp` (or `$XDG_DATA_HOME/opm-flow-mcp`), `~/Library/Application Support/opm-flow-mcp` on macOS, `%LOCALAPPDATA%\opm-flow-mcp` on Windows. |
 | `--install-only` | Install if needed and exit. |
 | `--reinstall` | Throw the environment away, install again and exit. |
 | `--quiet` | Print only errors. |
 
-The launcher installs again by itself when a requirements file or the Python version changes.
+The launcher installs again by itself when a requirements file, the output reader or the Python
+version changes. It reads the configuration file the server will read (`--config`, else
+`OPM_MCP_CONFIG`, else `config.json` in the data directory).
 
-### The output tools need the `opm` package
+### The output tools need a reader: `opm` or `resdata`
 
-`output_inventory`, `extract_*` and `plot_*` read the result files with the `opm` Python package
-and use numpy and matplotlib. The launcher tries to install the three together, and installs none
-of them if it cannot install all. If it cannot (PyPI has no `opm` wheel for every Python
-version; 3.12 works, 3.15 had none at the time of writing), the server leaves these five tools
-out and tells the model why; everything else works. Start the launcher once with a Python that
-has a wheel and `--reinstall`, or point `OPM_PYTHON_PATH` at an opm-common build tree (and install numpy and matplotlib into the
-server's environment yourself). On macOS
-the wheel also needs `brew install cjson fmt`.
+`output_inventory`, `extract_*` and `plot_*` read the result files with a Python package and use
+numpy and matplotlib. Which package is `output_reader` in the [configuration file](#configure):
+
+| `output_reader` | Reads the output files with | The launcher installs |
+|---|---|---|
+| `"opm"` (default) | `opm.io.ecl`, the opm-common Python bindings | [requirements-opm.txt](requirements-opm.txt): `opm`, numpy, matplotlib |
+| `"resdata"` | [resdata](https://github.com/equinor/resdata) | [requirements-resdata.txt](requirements-resdata.txt): `resdata`, numpy, matplotlib |
+| `"none"` | nothing: the output tools are not offered | nothing more than `requirements.txt` |
+
+The launcher installs the three packages together, and none of them if it cannot install all.
+If it cannot, the server leaves these five tools out and tells the model why; everything else
+works. PyPI has no `opm` wheel for every Python version (3.12 works, 3.15 had none at the time of
+writing), and on macOS the `opm` wheel also needs `brew install cjson fmt`; resdata has no such
+needs, but brings pandas and scipy along. With `opm` you can also point `OPM_PYTHON_PATH` at an
+opm-common build tree (and install numpy and matplotlib into the server's environment yourself).
+resdata cannot read `ESMRY` summary files, only `SMSPEC`/`UNSMRY`, which flow writes by default.
 
 ### Other ways to install
 
 - **Without the launcher**, as an ordinary Python package:
 
   ```sh
-  python3 -m venv .venv && .venv/bin/pip install ".[results]"    # then run: .venv/bin/opm-flow-mcp
+  python3 -m venv .venv && .venv/bin/pip install ".[opm]"        # or ".[resdata]"; then run: .venv/bin/opm-flow-mcp
   uv run --directory /path/to/opm-flow-mcp opm-flow-mcp          # uv creates the environment
   ```
 
@@ -149,9 +161,10 @@ the wheel also needs `brew install cjson fmt`.
   python3.13 package-for-dist.py mcp.json local-config.json --flow /path/to/opm-install
   ```
 
-  `mcp.json` must pass the configuration file as `${PLUGIN_ROOT}/<its name>`. Compiled packages
-  only work on the platform and Python version they were built for, so build one zip per
-  operating system, processor and Python version. See
+  `mcp.json` must pass the configuration file as `${PLUGIN_ROOT}/<its name>`, and its
+  `output_reader` decides which reader goes into the zip. Compiled packages only work on the
+  platform and Python version they were built for, so build one zip per operating system,
+  processor and Python version. See
   [Installation and packaging](docs/packaging.md) for what goes into the zip.
 
 ## Configure
@@ -170,6 +183,7 @@ of these wins:
 
 ```json
 {
+  "output_reader": "resdata",
   "local": {
     "flow_binary": "/usr/bin/flow"
   },
@@ -186,6 +200,9 @@ of these wins:
 }
 ```
 
+- `output_reader` is the package that reads the output files for the output tools: `opm`
+  (the default), `resdata`, or `none` for no output tools (see
+  [above](#the-output-tools-need-a-reader-opm-or-resdata)). The launcher installs what it names.
 - `local` is about runs on this machine: `flow_binary`, and `enabled: false` to allow cluster
   runs only.
 - `cluster` describes one cluster: the `scheduler` (`slurm`, `lsf` or `local`), the `hostname` to
@@ -210,7 +227,8 @@ Each tool call is logged to `logs/opm_flow_mcp.log` in the data directory.
   `dbg_path` or `deck_path`. Job ids are kept. A run from before a restart can't be cancelled
   with `cancel_run`: use `kill` with the `pid` that `run_deck` returned.
 - The output tools read unified, unformatted output (`EGRID`, `INIT`, `UNRST`,
-  `SMSPEC`/`UNSMRY` or `ESMRY`), not formatted or separate restart files or LGRs.
+  `SMSPEC`/`UNSMRY`, or `ESMRY` with the `opm` reader), not formatted or separate restart files
+  or LGRs.
 - Cluster jobs run on one node each, on one host. To use the output tools on a job's results, its
   output directory must be on a file system this machine can read, covered by `path_map`.
 

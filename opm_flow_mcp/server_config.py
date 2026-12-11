@@ -8,6 +8,12 @@ from typing import Any
 
 from .clusters.cluster_config import ClusterConfig, ConfigError
 
+# What reads the output files for the output tools (see readers.py); scripts/launch.py and
+# package-for-dist.py install requirements-<reader>.txt for it. Keep in sync with
+# OUTPUT_READERS in scripts/launch.py.
+OUTPUT_READERS = ("none", "opm", "resdata")
+DEFAULT_OUTPUT_READER = "opm"
+
 
 @dataclass
 class LocalConfig:
@@ -19,18 +25,21 @@ class LocalConfig:
 
 @dataclass
 class ServerConfig:
-    """The server's configuration file (OPM_MCP_CONFIG), with two optional sections:
+    """The server's configuration file (OPM_MCP_CONFIG), with three optional keys:
 
-        "local"    {"enabled": true|false, "flow_binary": "/path/to/flow"}
-                   (a relative flow_binary such as "flow/bin/flow" is relative to the plugin
-                   root, the directory that holds opm_flow_mcp/)
-        "cluster"  host, scheduler, queues, path map (see ClusterConfig)
+        "local"          {"enabled": true|false, "flow_binary": "/path/to/flow"}
+                         (a relative flow_binary such as "flow/bin/flow" is relative to the
+                         plugin root, the directory that holds opm_flow_mcp/)
+        "cluster"        host, scheduler, queues, path map (see ClusterConfig)
+        "output_reader"  "opm" (default), "resdata" or "none": the package that reads the
+                         output files for the output tools, "none" for no output tools
 
-    Without a file, local runs are enabled and no cluster is configured.
+    Without a file, local runs are enabled, no cluster is configured and opm reads the output.
     """
 
     local: LocalConfig = field(default_factory=LocalConfig)
     cluster: ClusterConfig | None = None
+    output_reader: str = DEFAULT_OUTPUT_READER
     source: str = "<no configuration file>"
 
     @classmethod
@@ -53,10 +62,14 @@ class ServerConfig:
                 raise ConfigError(f"Invalid configuration {source}: {message}")
 
         expect(isinstance(data, dict), "the top level must be a JSON object")
-        unknown = sorted(set(data) - {"local", "cluster"})
+        unknown = sorted(set(data) - {"local", "cluster", "output_reader"})
         hint = (" Cluster settings such as 'scheduler' and 'queues' belong inside a \"cluster\" object."
                 if {"scheduler", "queues", "hostname"} & set(unknown) else "")
-        expect(not unknown, f"unknown top-level key(s) {unknown}; allowed are 'local' and 'cluster'.{hint}")
+        expect(not unknown, f"unknown top-level key(s) {unknown}; allowed are 'local', 'cluster' and "
+                            f"'output_reader'.{hint}")
+        reader = data.get("output_reader", DEFAULT_OUTPUT_READER)
+        expect(reader in OUTPUT_READERS,
+               f"'output_reader' must be one of {', '.join(repr(r) for r in OUTPUT_READERS)}, not {reader!r}")
 
         local = LocalConfig()
         raw = data.get("local")
@@ -76,7 +89,7 @@ class ServerConfig:
         expect(local.enabled or cluster is not None,
                "local runs are disabled ('local.enabled' is false) and there is no 'cluster' section, "
                "so the server could not run anything")
-        return cls(local=local, cluster=cluster, source=source)
+        return cls(local=local, cluster=cluster, output_reader=reader, source=source)
 
     def describe_mode(self) -> str:
         """One or two sentences on where simulations can run, for the model and for list_queues."""

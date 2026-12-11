@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 from .clusters.cluster_config import ConfigError
-from .server_config import ServerConfig
+from .server_config import DEFAULT_OUTPUT_READER, ServerConfig
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = PACKAGE_DIR.parent
@@ -92,6 +92,15 @@ def flow_binary() -> Path:
     if configured:
         configured = plugin_relative(configured)
     return find_binary(configured or os.environ.get("OPM_FLOW_BINARY"), DEFAULT_FLOW, "flow")
+
+
+def output_reader() -> str:
+    """output_reader of the configuration file: "opm", "resdata" or "none". A broken file
+    counts as none given (the default, as scripts/launch.py also takes it)."""
+    try:
+        return config().output_reader
+    except ConfigError:
+        return DEFAULT_OUTPUT_READER
 
 
 def opmi_binary() -> Path:

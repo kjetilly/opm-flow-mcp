@@ -150,7 +150,7 @@ def test_launcher_runs_a_bundle(tmp_path: Path) -> None:
     root = tmp_path / "plugin"
     (root / "scripts").mkdir(parents=True)
     shutil.copy(HERE / "scripts" / "launch.py", root / "scripts")
-    for name in ("requirements.txt", "requirements-optional.txt"):
+    for name in ("requirements.txt", "requirements-opm.txt", "requirements-resdata.txt"):
         shutil.copy(HERE / name, root)
     shutil.copytree(HERE / "opm_flow_mcp", root / "opm_flow_mcp",
                     ignore=shutil.ignore_patterns("__pycache__"))
@@ -170,6 +170,64 @@ def test_launcher_runs_a_bundle(tmp_path: Path) -> None:
     r = subprocess.run([sys.executable, str(root / "scripts" / "launch.py"), "--install-only",
                         "--data-dir", str(data)], capture_output=True, text=True)
     assert r.returncode == 0 and "bundled" in r.stderr and not (data / "venv").exists()
+
+    # The bundle has opm (bundles without "output_reader" do): a configuration that switches the
+    # output tools off makes do with it, one that wants resdata installs instead.
+    bundle = launch.fingerprint()
+    assert launch.use_bundle(bundle, "opm") == launch.use_bundle(bundle, "none") == sys.executable
+    assert launch.use_bundle({**bundle, "output_reader": "resdata"}, "resdata") == sys.executable
+    assert launch.use_bundle(bundle, "resdata") is None
+    assert "asks for 'resdata'" in launch.reader_mismatch_warning(bundle, "resdata")
+
+
+def test_launcher_installs_for_the_output_reader(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The launcher takes "output_reader" from the configuration file the server will read
+    (--config, else OPM_MCP_CONFIG, else config.json in the data directory) and installs
+    requirements-<reader>.txt; a change of reader means a new installation."""
+    launch = load_module("launch", HERE / "scripts" / "launch.py")
+    from opm_flow_mcp.server_config import DEFAULT_OUTPUT_READER, OUTPUT_READERS
+
+    assert launch.OUTPUT_READERS == OUTPUT_READERS and launch.DEFAULT_OUTPUT_READER == DEFAULT_OUTPUT_READER
+    with (HERE / "pyproject.toml").open("rb") as f:
+        extras = tomllib.load(f)["project"]["optional-dependencies"]
+    assert set(extras) == set(OUTPUT_READERS) - {"none"}
+    for reader in extras:  # the extra and the requirements file have the same packages
+        assert sorted(extras[reader]) == sorted(launch.optional_requirements(reader)), reader
+        assert any(line.startswith(reader) for line in launch.optional_requirements(reader))
+    assert launch.optional_requirements("none") == [] and launch.reader_requirements("none") is None
+    assert len({launch.wanted_stamp(reader) for reader in OUTPUT_READERS}) == 3
+
+    monkeypatch.delenv("OPM_MCP_CONFIG", raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+
+    def config(name: str, content: object) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps(content))
+        return path
+
+    assert launch.configured_reader(None, data) == "opm"  # no configuration file at all
+    assert launch.configured_reader(str(config("r.json", {"output_reader": "resdata"})), data) == "resdata"
+    assert launch.configured_reader(str(config("o.json", {"local": {}})), data) == "opm"
+    monkeypatch.setenv("OPM_MCP_CONFIG", str(config("n.json", {"output_reader": "none"})))
+    assert launch.configured_reader(None, data) == "none"
+    assert launch.configured_reader("${CONFIG}", data) == "none"  # an unexpanded placeholder
+    monkeypatch.delenv("OPM_MCP_CONFIG")
+    (data / "config.json").write_text(json.dumps({"output_reader": "resdata"}))
+    assert launch.configured_reader(None, data) == "resdata"
+
+    capsys.readouterr()
+    for bad in (config("bad.json", {"output_reader": "resdat"}), tmp_path / "missing.json",
+                config("list.json", [])):
+        assert launch.configured_reader(str(bad), data) == "opm"
+        assert "WARNING" in capsys.readouterr().err
+
+    stamp = data / "venv.stamp"
+    (data / "venv" / "bin").mkdir(parents=True)
+    (data / "venv" / "Scripts").mkdir()
+    launch.venv_python(data / "venv").write_text("")
+    stamp.write_text(launch.wanted_stamp("resdata"))
+    assert launch.is_installed(data, "resdata") and not launch.is_installed(data, "opm")
 
 
 def test_package_for_dist_checks_mcp_json(tmp_path: Path) -> None:

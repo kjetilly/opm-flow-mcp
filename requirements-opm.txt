@@ -1,0 +1,9 @@
+# The packages behind the output tools (output_inventory, extract_*, plot_*) with
+# "output_reader": "opm" in the configuration file (the default): opm.io.ecl reads the result
+# files, numpy and matplotlib compute and plot. scripts/launch.py installs them after
+# requirements.txt in one pip command, so all of them or none: if one cannot be installed (no
+# opm wheel for this Python or platform), none is, and the server leaves the output tools out.
+# Keep in sync with the `opm` extra of pyproject.toml.
+opm>=2025.10
+numpy>=2.5.4
+matplotlib>=3.11.2

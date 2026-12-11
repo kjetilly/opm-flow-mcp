@@ -2,15 +2,20 @@
 client and exercises all tools on opm-data/spe1/SPE1CASE1.DATA, on a broken copy of it
 (EQLDIMS -> EQLDIMSWRONG, written to a temporary directory),
 and the 2D plotting on a dry run of opm-data/spe10model1/SPE10_MODEL1_CP.DATA (100x1x20).
+It runs once for each output reader there is in this Python: opm (always) and resdata (when it
+is installed, `uv sync --extra resdata`).
 
     uv run pytest -s
 """
 
 import asyncio
+import importlib.util
+import json
 import sys
 import tempfile
 from pathlib import Path
 
+import pytest
 from mcp import Client, StdioServerParameters
 
 HERE = Path(__file__).resolve().parent
@@ -36,12 +41,19 @@ JOB_TOOLS = {"list_queues", "submit_job", "submit_ensemble", "job_status", "canc
              "flow_options"}
 
 
-def server_params(log_file: Path) -> StdioServerParameters:
+# opm comes from the build tree next to the project or from an installed opm package.
+READERS = ["opm"] + (["resdata"] if importlib.util.find_spec("resdata") else [])
+
+
+def server_params(log_file: Path, reader: str) -> StdioServerParameters:
+    config = log_file.parent / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"output_reader": reader}))
     return StdioServerParameters(
         command=sys.executable,
         args=["-m", "opm_flow_mcp"],
         cwd=str(HERE),
-        env={"OPM_MCP_LOG_FILE": str(log_file)},
+        env={"OPM_MCP_LOG_FILE": str(log_file), "OPM_MCP_CONFIG": str(config)},
     )
 
 
@@ -53,9 +65,9 @@ async def call(client: Client, name: str, **arguments):
     return data["result"] if set(data) == {"result"} else data
 
 
-async def scenario(log_file: Path) -> None:
+async def scenario(log_file: Path, reader: str) -> None:
     WRONG = write_wrong_deck(log_file.parent)
-    async with Client(server_params(log_file)) as client:
+    async with Client(server_params(log_file, reader)) as client:
         names = {t.name for t in (await client.list_tools()).tools}
         assert names == TOOLS | LOCAL_TOOLS | JOB_TOOLS, names
         print("tools:", sorted(names))
@@ -186,13 +198,16 @@ def check_log(log_file: Path) -> None:
     assert "shutting down" in text
 
 
-def test_end_to_end(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reader", READERS)
+def test_end_to_end(tmp_path: Path, reader: str) -> None:
     log_file = tmp_path / "logs" / "server.log"
-    asyncio.run(scenario(log_file))
+    asyncio.run(scenario(log_file, reader))
     check_log(log_file)
+    assert f"output tools read the result files with {reader}" in log_file.read_text()
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as d:
-        test_end_to_end(Path(d))
+    for name in READERS:
+        with tempfile.TemporaryDirectory() as d:
+            test_end_to_end(Path(d), name)
     print("ALL TESTS PASSED")

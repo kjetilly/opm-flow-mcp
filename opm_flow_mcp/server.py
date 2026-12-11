@@ -24,9 +24,11 @@ local processes (packages clusters/ and runners/):
   cancel_job            - cancel a job or every unfinished member of an ensemble
   list_job_output_files - files in the output directory of a job
 
-The output-file tools (results.py) read EGRID/INIT/UNRST/SMSPEC with the opm-common
-Python bindings built in ../build/opm-common/python (-DOPM_ENABLE_PYTHON=ON), and use numpy
-and matplotlib. These packages are optional: without them the output tools are not offered.
+The output-file tools (results.py) read EGRID/INIT/UNRST/SMSPEC with the package that
+output_reader in the configuration file names (readers.py): the opm-common Python bindings
+(the `opm` package, or a build tree in ../build/opm-common/python, -DOPM_ENABLE_PYTHON=ON) or
+resdata, and use numpy and matplotlib. These packages are optional: without them, or with
+output_reader "none", the output tools are not offered.
 
 Every tool call is logged (arguments, outcome, duration) with the standard logging
 module to a rotating log file, together with flow/opmi process starts and exits.
@@ -45,9 +47,10 @@ Configuration (environment variables):
   OPM_PYTHON_PATH   directories holding the opm Python package (os.pathsep separated;
                     default: ../build/opm-common/python relative to the project)
   OPM_MCP_CONFIG    (or --config FILE on the command line, which wins)
-                    JSON configuration file with two optional sections (see config.example.json):
-                    "local" {"enabled": true|false, "flow_binary": path} and "cluster" (host,
-                    scheduler, queues, path mapping). Default: none = local runs only.
+                    JSON configuration file with three optional keys (see config.example.json):
+                    "local" {"enabled": true|false, "flow_binary": path}, "cluster" (host,
+                    scheduler, queues, path mapping) and "output_reader" ("opm", "resdata" or
+                    "none"). Default: none = local runs only, output read with opm.
   OPM_MCP_JOB_STORE JSON file in which submitted jobs are remembered across restarts
                     (default: opm_flow_mcp_jobs.json next to the log file)
 """
@@ -72,7 +75,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult, ImageContent, TextContent
 from pydantic import Field
 
-from . import results, settings
+from . import readers, results, settings
 from .clusters import ConfigError, JobError
 from .runners import CommandError, RemoteFileError
 from .simulation import RUNS
@@ -668,20 +671,28 @@ OUTPUT_TOOLS = ("output_inventory", "extract_summary", "extract_cell_data", "plo
 
 
 def withdraw_output_tools() -> str:
-    """The output tools read the result files with the opm Python package (opm.io.ecl), and
-    compute and plot with numpy and matplotlib. All three are optional; without them the tools
-    are not offered at all, instead of failing on every call. Returns the sentence to add to the
-    instructions ("" when the packages are there)."""
+    """The output tools read the result files with the package output_reader names (opm or
+    resdata, see readers.py), and compute and plot with numpy and matplotlib. All are optional;
+    without them, or with output_reader "none", the tools are not offered at all, instead of
+    failing on every call. Returns the sentence to add to the instructions ("" when the tools
+    are there)."""
+    name = settings.output_reader()
     try:
         results.require_packages()
     except ToolError as exc:
-        for name in OUTPUT_TOOLS:
-            mcp.remove_tool(name)
+        for tool in OUTPUT_TOOLS:
+            mcp.remove_tool(tool)
         logger.warning("output tools %s removed: %s", list(OUTPUT_TOOLS), exc)
         print(f"[opm-flow-mcp] output tools not available: {exc}", file=sys.stderr, flush=True)
+        if name not in readers.PACKAGES:
+            return (" THE OUTPUT TOOLS ARE NOT AVAILABLE in this installation (" + ", ".join(OUTPUT_TOOLS)
+                    + f"): the configuration file switches them off (\"output_reader\": \"{name}\"). "
+                    "Simulations can still be validated, run and monitored.")
         return (" THE OUTPUT TOOLS ARE NOT AVAILABLE in this installation (" + ", ".join(OUTPUT_TOOLS)
-                + "): they need the opm Python package (opm.io.ecl), which reads the result files, with numpy "
-                "and matplotlib, and these are not all installed in the server's Python environment. Simulations can still be validated, run and monitored.")
+                + f"): they need {readers.PACKAGES[name]}, which reads the result files, with numpy "
+                "and matplotlib, and these are not all installed in the server's Python environment. "
+                "Simulations can still be validated, run and monitored.")
+    logger.info("output tools read the result files with %s", name)
     return ""
 
 

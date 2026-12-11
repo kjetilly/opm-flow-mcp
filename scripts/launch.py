@@ -3,29 +3,34 @@
 the stdio command:  python3 /path/to/opm-flow-mcp/scripts/launch.py
 
 Creates a virtual environment, installs requirements.txt (and, if all of it can be installed,
-requirements-optional.txt) into it with pip, and then runs the server (`python -m opm_flow_mcp`)
-with that environment's Python. The installation is repeated only when a requirements file or the
-Python version changes.
+requirements-<reader>.txt for the output tools) into it with pip, and then runs the server
+(`python -m opm_flow_mcp`) with that environment's Python. <reader> is "output_reader" in the
+server's configuration file: "opm" (the default), "resdata", or "none" for no output tools and
+nothing more to install. The installation is repeated only when a requirements file, the reader
+or the Python version changes.
 
 A plugin built by package-for-dist.py already has its packages, in site-packages/ next to
 bundle.json, which says which Python and processor they were built for (and which bundled files,
 such as flow, must be executable). Then nothing is installed:
 the server runs with the bundled packages, either with the Python that runs this script or with
-pythonX.Y from PATH (`py -X.Y` on Windows). Only when neither fits the bundle does the launcher
-fall back to the installation described above, with a warning.
+pythonX.Y from PATH (`py -X.Y` on Windows). Only when neither fits the bundle, or when the
+configuration file asks for another output reader than the bundle has, does the launcher fall back
+to the installation described above, with a warning.
 
     launch.py                  install if needed, then run the MCP server on stdio
     launch.py --install-only   install if needed and exit
     launch.py --reinstall      throw the environment away and install again, then exit
     launch.py --data-dir DIR   where the environment, install.log and the server's logs go
-    launch.py --config FILE    the server's configuration file (instead of $OPM_MCP_CONFIG)
+    launch.py --config FILE    the server's configuration file (instead of $OPM_MCP_CONFIG);
+                               its "output_reader" says what to install, also for --install-only
     launch.py --quiet          print only errors
 
 The data directory is --data-dir, else $OPM_MCP_DATA_DIR, else a per-user directory
 (~/.local/share/opm-flow-mcp or $XDG_DATA_HOME/opm-flow-mcp, ~/Library/Application Support/
-opm-flow-mcp on macOS, %LOCALAPPDATA%\\opm-flow-mcp on Windows). stdout belongs to the MCP
-protocol, so everything this script and pip print goes to stderr and to install.log in the data
-directory.
+opm-flow-mcp on macOS, %LOCALAPPDATA%\\opm-flow-mcp on Windows). The configuration file is
+--config, else $OPM_MCP_CONFIG, else config.json in the data directory if there is one, as for
+the server. stdout belongs to the MCP protocol, so everything this script and pip print goes to
+stderr and to install.log in the data directory.
 """
 
 from __future__ import annotations
@@ -45,7 +50,11 @@ from pathlib import Path
 MIN_PYTHON = (3, 12)
 ROOT = Path(__file__).resolve().parent.parent
 REQUIREMENTS = ROOT / "requirements.txt"
-OPTIONAL = ROOT / "requirements-optional.txt"
+# "output_reader" in the configuration file: what reads the output files for the output tools.
+# requirements-<reader>.txt has its packages; "none" installs nothing more. Keep in sync with
+# OUTPUT_READERS in opm_flow_mcp/server_config.py.
+OUTPUT_READERS = ("none", "opm", "resdata")
+DEFAULT_OUTPUT_READER = "opm"
 LOCK_TIMEOUT_SECONDS = 900.0
 # Written by package-for-dist.py: the packages in BUNDLED_PACKAGES and what they were built for.
 BUNDLE_MANIFEST = ROOT / "bundle.json"
@@ -108,15 +117,60 @@ def venv_python(venv: Path) -> Path:
     return venv / "bin" / "python"
 
 
-def wanted_stamp() -> str:
-    digest = hashlib.sha256(REQUIREMENTS.read_bytes() + b"\0" + OPTIONAL.read_bytes()).hexdigest()
-    return f"python {sys.version_info.major}.{sys.version_info.minor} requirements {digest}\n"
+def reader_requirements(reader: str) -> Path | None:
+    """requirements-<reader>.txt, the packages of the output tools; None for "none"."""
+    return None if reader == "none" else ROOT / f"requirements-{reader}.txt"
 
 
-def is_installed(data: Path) -> bool:
+def reader_from_config(config: object) -> str:
+    """"output_reader" of a configuration (the parsed JSON). Raises ValueError if it is not one
+    of OUTPUT_READERS."""
+    if not isinstance(config, dict):
+        raise ValueError("the top level is not a JSON object")
+    reader = config.get("output_reader", DEFAULT_OUTPUT_READER)
+    if reader not in OUTPUT_READERS:
+        raise ValueError(f"\"output_reader\" is {reader!r}; it must be one of "
+                         f"{', '.join(repr(r) for r in OUTPUT_READERS)}")
+    return reader
+
+
+def config_file(argument: str | None, data: Path) -> Path | None:
+    """The configuration file the server will read: --config, else $OPM_MCP_CONFIG, else
+    config.json in the data directory if there is one (see opm_flow_mcp/settings.py)."""
+    env = os.environ.get("OPM_MCP_CONFIG")
+    chosen = argument if is_set(argument) else env if is_set(env) else None
+    if chosen:
+        return Path(chosen.strip()).expanduser().resolve()
+    default = data / "config.json"
+    return default if default.is_file() else None
+
+
+def configured_reader(argument: str | None, data: Path) -> str:
+    """The output reader the configuration file asks for. A file that cannot be read or has a
+    bad value gets a warning and the default (the server reports the problem in full)."""
+    path = config_file(argument, data)
+    if path is None:
+        return DEFAULT_OUTPUT_READER
+    try:
+        return reader_from_config(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:
+        warn(f"cannot take the output reader from the configuration file {path} ({exc}); "
+             f"installing the packages for the default, {DEFAULT_OUTPUT_READER!r}")
+        return DEFAULT_OUTPUT_READER
+
+
+def wanted_stamp(reader: str) -> str:
+    optional = reader_requirements(reader)
+    contents = REQUIREMENTS.read_bytes() + b"\0" + (optional.read_bytes() if optional else b"")
+    digest = hashlib.sha256(contents).hexdigest()
+    return (f"python {sys.version_info.major}.{sys.version_info.minor} output_reader {reader} "
+            f"requirements {digest}\n")
+
+
+def is_installed(data: Path, reader: str) -> bool:
     stamp = data / "venv.stamp"
     return (venv_python(data / "venv").is_file() and stamp.is_file()
-            and stamp.read_text() == wanted_stamp())
+            and stamp.read_text() == wanted_stamp(reader))
 
 
 class Lock:
@@ -173,18 +227,22 @@ def run_logged(cmd: list[str], log: Path, what: str, check: bool = True) -> int:
     return rc
 
 
-def optional_requirements() -> list[str]:
-    """The lines of requirements-optional.txt, which are installed together or not at all."""
-    lines = (line.split("#", 1)[0].strip() for line in OPTIONAL.read_text().splitlines())
+def optional_requirements(reader: str) -> list[str]:
+    """The lines of requirements-<reader>.txt, which are installed together or not at all (none
+    for the reader "none")."""
+    path = reader_requirements(reader)
+    if path is None:
+        return []
+    lines = (line.split("#", 1)[0].strip() for line in path.read_text().splitlines())
     return [line for line in lines if line]
 
 
-def install(data: Path, force: bool = False) -> None:
+def install(data: Path, reader: str, force: bool = False) -> None:
     venv = data / "venv"
     stamp = data / "venv.stamp"
     log = data / "install.log"
     with Lock(data / "install.lock"):
-        if not force and is_installed(data):
+        if not force and is_installed(data, reader):
             return
         stamp.unlink(missing_ok=True)
         say(f"creating virtual environment in {venv} (Python {sys.version.split()[0]})")
@@ -197,8 +255,11 @@ def install(data: Path, force: bool = False) -> None:
                     "--upgrade", "pip"], log, "Upgrading pip")
         run_logged([python, "-m", "pip", "install", "--disable-pip-version-check",
                     "-r", str(REQUIREMENTS)], log, "pip install -r requirements.txt")
-        optional = optional_requirements()
-        if optional:
+        optional = optional_requirements(reader)
+        if not optional:
+            say(f"output_reader is {reader!r}: no packages for the output tools to install")
+        else:
+            say(f"installing the packages of the output reader {reader!r}: {' '.join(optional)}")
             # One pip command: pip installs nothing unless it can install all of them.
             rc = run_logged([python, "-m", "pip", "install", "--disable-pip-version-check",
                              *optional], log, f"pip install {' '.join(optional)}", check=False)
@@ -210,7 +271,7 @@ def install(data: Path, force: bool = False) -> None:
                 with log.open("a") as out:
                     out.write(message + "\n")
                 say(message)
-        stamp.write_text(wanted_stamp())
+        stamp.write_text(wanted_stamp(reader))
         say("dependencies installed")
 
 
@@ -293,6 +354,20 @@ def bundle_python(bundle: dict) -> str | None:
     return None
 
 
+def bundle_reader(bundle: dict) -> str:
+    """The output reader the bundled packages were built for (bundles from before there was a
+    choice have opm)."""
+    return bundle.get("output_reader", "opm")
+
+
+def reader_mismatch_warning(bundle: dict, reader: str) -> str:
+    return (f"the packages bundled with this plugin read the output files with "
+            f"{bundle_reader(bundle)!r}, but the configuration file asks for {reader!r} "
+            f"(\"output_reader\"). Falling back to installing the dependencies with pip, which "
+            f"needs network access. To use the bundled packages, set \"output_reader\" to "
+            f"{bundle_reader(bundle)!r}, or build the plugin with this configuration file.")
+
+
 def mismatch_warning(bundle: dict) -> str:
     here = fingerprint()
     return (f"the packages bundled with this plugin were built for Python {bundle['python']} "
@@ -301,6 +376,19 @@ def mismatch_warning(bundle: dict) -> str:
             f"{bundle['python']} on PATH fits them. Falling back to installing the dependencies "
             f"with pip, which needs network access. To use the bundled packages, install Python "
             f"{bundle['python']}, or build the plugin for this platform with package-for-dist.py.")
+
+
+def use_bundle(bundle: dict, reader: str) -> str | None:
+    """The interpreter to run the server with on the bundled packages, or None, with a warning,
+    when they do not fit it or do not have the output reader the configuration file asks for
+    (reader "none" makes do with any bundle)."""
+    if reader not in ("none", bundle_reader(bundle)):
+        warn(reader_mismatch_warning(bundle, reader))
+        return None
+    python = bundle_python(bundle)
+    if python is None:
+        warn(mismatch_warning(bundle))
+    return python
 
 
 def run_server(cmd: list[str], env: dict[str, str]) -> None:
@@ -330,7 +418,8 @@ def main() -> None:
     parser.add_argument("--reinstall", action="store_true", help="install from scratch and exit")
     parser.add_argument("--data-dir", help="directory for the environment and the logs")
     parser.add_argument("--config", help="the server's configuration file (JSON, see "
-                        "config.example.json); wins over OPM_MCP_CONFIG")
+                        "config.example.json); wins over OPM_MCP_CONFIG. Its \"output_reader\" "
+                        "(opm, resdata or none) says what to install for the output tools")
     parser.add_argument("--quiet", action="store_true", help="print only errors")
     # For package-for-dist.py and bundle_python(): print this interpreter's fingerprint (JSON).
     parser.add_argument("--fingerprint", action="store_true", help=argparse.SUPPRESS)
@@ -343,30 +432,31 @@ def main() -> None:
     if args.fingerprint:
         print(json.dumps(fingerprint()))
         return
+    data = data_dir(args.data_dir)
+    reader = configured_reader(args.config, data)
     # Before the version check: an older python3 can still hand over to a bundled pythonX.Y.
     bundle = read_bundle()
     if bundle is not None:
         restore_executables(bundle)
-        python = bundle_python(bundle)
+        python = use_bundle(bundle, reader)
         if python is not None:
             if args.install_only or args.reinstall:
                 say("the dependencies are bundled with this plugin: nothing to install")
                 return
             say(f"running the server with the bundled packages and {python}")
-            env = server_environment(data_dir(args.data_dir), args.config)
+            env = server_environment(data, args.config)
             run_server([python, "-S", "-P", "-c", BUNDLE_BOOT, str(BUNDLED_PACKAGES)], env)
             return
-        warn(mismatch_warning(bundle))
     if sys.version_info < MIN_PYTHON:
         fail(f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required, but {sys.executable} "
              f"is {sys.version.split()[0]}. Start this script with a newer Python.")
-    data = data_dir(args.data_dir)
     if args.reinstall:
-        install(data, force=True)
+        install(data, reader, force=True)
         return
-    if not is_installed(data):
-        install(data)
+    if not is_installed(data, reader):
+        install(data, reader)
     if args.install_only:
+        say(f"installed for the output reader {reader!r} in {data / 'venv'}")
         return
     python = str(venv_python(data / "venv"))
     run_server([python, "-m", "opm_flow_mcp"], server_environment(data, args.config))

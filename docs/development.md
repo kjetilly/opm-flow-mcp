@@ -13,12 +13,14 @@ By default the server expects to sit next to an OPM build: flow in
 `../build/opm-simulators/bin/flow`, opmi in `../build/opm-common/bin/opmi` (see
 [How flow and opmi are found](configuration.md#how-flow-and-opmi-are-found)).
 
-The output tools need the opm-common Python bindings (`opm.io.ecl`) in
-`build/opm-common/python`, compiled for the **same Python as this venv** (3.12 or newer; the
-example uses 3.13). If that import fails, the server falls back to an installed `opm` package
-(`uv sync --extra results`, or `pip install opm`). numpy and matplotlib are needed too and are
-not installed by default: the `results` extra has them, with a build tree install them yourself
-(`uv pip install numpy matplotlib`):
+The output tools need a reader of the output files, chosen with
+[`output_reader`](configuration.md#output_reader) in the configuration file. With `opm` (the
+default) that is the opm-common Python bindings (`opm.io.ecl`) in `build/opm-common/python`,
+compiled for the **same Python as this venv** (3.12 or newer; the example uses 3.13). If that
+import fails, the server falls back to an installed `opm` package (`uv sync --extra opm`, or
+`pip install opm`). With `resdata` it is the resdata package (`uv sync --extra resdata`). numpy
+and matplotlib are needed too and are not installed by default: both extras have them, with a
+build tree install them yourself (`uv pip install numpy matplotlib`):
 
 ```sh
 cd build
@@ -48,7 +50,8 @@ starts the server as a stdio subprocess with the SDK's `Client` and calls the si
 output tools (`cancel_run` is tested in test_cluster.py). It runs `SPE1CASE1.DATA` from `../opm-data` and a broken copy of it (with
 `EQLDIMSWRONG`, written to a temp directory), then extracts and plots its output. It also plots
 `PERMX` on a dry run of the 2D corner-point cross-section `spe10model1/SPE10_MODEL1_CP.DATA`
-(100×1×20).
+(100×1×20). It does all this once with the `opm` reader and, when resdata is installed in the
+venv (`uv sync --extra resdata`), once more with the `resdata` reader.
 
 The other test files:
 
@@ -58,11 +61,14 @@ The other test files:
   and the 2025-11-25 `initialize` handshake for older clients.
 - [test_setup.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_setup.py) checks how
   the server adapts to what is installed: validation with a dry run of flow when opmi is missing,
-  and no output tools without the `opm` package (flow is a stand-in script there).
+  and no output tools without the configured reader (`opm` or `resdata`) or with
+  `output_reader` `"none"` (flow is a stand-in script there).
 - [test_plugin.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_plugin.py) checks the
   packaging: the Agent Plugins manifests against the rules of the 1.0.0 specification, that all
-  version numbers agree, that the launcher keeps stdout clean, that it runs a bundled plugin
-  without installing anything (and restores the mode of bundled executables), and that
+  version numbers agree, that the launcher keeps stdout clean, that it takes `output_reader`
+  from the configuration file and installs the matching requirements file, that it runs a bundled
+  plugin without installing anything (unless the bundle has another reader than the
+  configuration asks for; it also restores the mode of bundled executables), and that
   `package-for-dist.py` checks the `mcp.json` it is given and bundles a flow folder with the
   configuration pointed at it.
 - [test_cluster.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/test_cluster.py) covers

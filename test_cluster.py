@@ -134,7 +134,12 @@ def test_server_config() -> None:
     only_cluster = ServerConfig.from_dict({"local": {"enabled": False},
                                            "cluster": {"scheduler": "lsf", "queues": queues}}, "t")
     assert "DISABLED" in only_cluster.describe_mode()
+    assert default.output_reader == both.output_reader == "opm"
+    for reader in ("none", "opm", "resdata"):
+        assert ServerConfig.from_dict({"output_reader": reader}, "t").output_reader == reader
     for data, message in [
+        ({"output_reader": "resdat"}, "'output_reader' must be one of 'none', 'opm', 'resdata'"),
+        ({"output_reader": None}, "'output_reader' must be one of"),
         ({"local": {"enabled": False}}, "could not run anything"),
         ({"local": {"enabled": "no"}}, "must be true or false"),
         ({"local": {"flow": "x"}}, "unknown key"),
