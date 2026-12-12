@@ -23,7 +23,7 @@ flowchart LR
         Invoke["_invoke()<br/>logging + worker thread"]
         Runs[("RUNS registry<br/>run_id → process")]
         Parser["DBG / PRT / opmi<br/>output parsers"]
-        Results["results.py + readers.py<br/>opm.io.ecl or resdata<br/>+ numpy + matplotlib"]
+        Results["ext/output (optional)<br/>results.py + readers.py<br/>opm.io.ecl or resdata<br/>+ numpy + matplotlib"]
         Tools --> Invoke
         Invoke --> Runs
         Invoke --> Parser
@@ -64,17 +64,21 @@ flowchart LR
   memory only; see [Simulations on this machine](simulations.md#running-flow).
 - **Parsers.** [simulation/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/simulation)
   reads what opmi prints and flow's `.DBG` and `.PRT` log files.
-- **Results.** [results.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/results.py)
+- **Results.** The output tools are an optional extension, the package
+  [ext/output](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/ext/output): the
+  server imports it only if it is there, and a plugin can be
+  [built without it](packaging.md#leaving-out-the-output-tools). In it, [results.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/ext/output/results.py)
   reads the binary output files through
-  [readers.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/readers.py), with
+  [readers.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/ext/output/readers.py), with
   `opm.io.ecl` or resdata as `output_reader` in the configuration says, and draws plots with
-  matplotlib. [plots.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/plots.py)
+  matplotlib. [plots.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/ext/output/plots.py)
   has the well, multi-slice and 3D plots.
 - **Jobs.** The job tools go through `Cluster`, which is described in [Jobs and clusters](clusters.md).
 
 At start-up `main()` reads the command line and the configuration, sets up logging, and shapes
-the server to what it finds: without the configured output reader (or with `output_reader`
-`"none"`) it withdraws the output tools, with local
+the server to what it finds: it adds the output tools if `ext/output` is part of the installation
+and the configured output reader, numpy and matplotlib can be imported (not with `output_reader`
+`"none"`), with local
 runs switched off it withdraws `run_deck` and `cancel_run`, and it appends a sentence to the server's instructions
 that tells the model where simulations run. Only then does it start answering on stdio.
 
@@ -153,8 +157,13 @@ opm_flow_mcp/
   server.py              MCP server: tool registration, logging, main()
   settings.py            paths taken from environment variables and the configuration file
   server_config.py       ServerConfig: the "local" and "cluster" sections of the configuration file
-  results.py             reading EGRID/INIT/UNRST/SMSPEC, extraction, plots
-  plots.py               well curves, well placement, several slices, 3D view
+  tools/                 blocking tool implementations; common.py: invoke() and shared parameters
+  ext/                   optional parts of the server, one package each
+    output/                the output tools (left out by package-for-dist.py --no-output-tools)
+      tools.py               the tools as the server offers them, register()
+      readers.py             opm.io.ecl or resdata behind one interface
+      results.py             reading EGRID/INIT/UNRST/SMSPEC, extraction, plots
+      plots.py               well curves, well placement, several slices, 3D view
   runners/               how commands are executed
     local_runner.py        LocalRunner (subprocess.run)
     ssh_runner.py          SshRunner (ssh <hostname> command)

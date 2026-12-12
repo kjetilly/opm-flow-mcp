@@ -2,7 +2,7 @@
 The Python packages that read flow's binary output files, behind one small interface.
 
 Which one the output tools use is `output_reader` in the configuration file (see
-server_config.py):
+../../server_config.py):
 
   "opm"      opm.io.ecl, the opm-common Python bindings (the `opm` package, or a build tree
              through OPM_PYTHON_PATH)
@@ -38,10 +38,8 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .server_config import OUTPUT_READERS
-
-HERE = Path(__file__).resolve().parent
-DEFAULT_OPM_PYTHON = HERE.parent.parent / "build" / "opm-common" / "python"
+from ...server_config import OUTPUT_READERS
+from ...settings import DEFAULT_OPM_PYTHON
 
 # What each reader needs, for messages and for the instructions when it is missing.
 PACKAGES = {"opm": "the opm Python package (opm.io.ecl)", "resdata": "the resdata Python package"}

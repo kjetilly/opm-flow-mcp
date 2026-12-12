@@ -8,7 +8,7 @@ from typing import Any
 
 from .clusters.cluster_config import ClusterConfig, ConfigError
 
-# What reads the output files for the output tools (see readers.py); scripts/launch.py and
+# What reads the output files for the output tools (see ext/output/readers.py); scripts/launch.py and
 # package-for-dist.py install requirements-<reader>.txt for it. Keep in sync with
 # OUTPUT_READERS in scripts/launch.py.
 OUTPUT_READERS = ("none", "opm", "resdata")

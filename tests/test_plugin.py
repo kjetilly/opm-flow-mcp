@@ -442,7 +442,7 @@ def test_package_for_dist_makes_a_plain_zip(tmp_path: Path) -> None:
         assert json.loads(archive.read("mcp.json")) == mcp
         assert json.loads(archive.read("site.json")) == config
     assert {"plugin.json", "scripts/launch.py", "opm_flow_mcp/__main__.py", "requirements.txt",
-            "requirements-resdata.txt"} <= names
+            "requirements-resdata.txt", "opm_flow_mcp/ext/output/plots.py"} <= names
     assert not any(n.startswith("site-packages/") or n == "bundle.json" or n.endswith(".pyc")
                    for n in names)
 
@@ -461,3 +461,54 @@ def test_package_for_dist_makes_a_plain_zip(tmp_path: Path) -> None:
             == "opm-flow-mcp-1.0.0-py3.13-macos-arm64.zip")
     assert re.fullmatch(r"opm-flow-mcp-1\.0\.0-[a-z0-9]+-[a-z0-9_]+\.zip",
                         dist.default_output(plugin, None, True, launch).name)
+
+
+def test_package_for_dist_leaves_out_the_output_tools(tmp_path: Path, monkeypatch) -> None:
+    """--no-output-tools: the zip has neither the code of the output tools (opm_flow_mcp/ext/
+    output) nor the requirements files of their readers, the launcher installs nothing for them,
+    and the server from it runs without them and says so."""
+    import asyncio
+    import zipfile
+
+    from mcp import Client, StdioServerParameters
+
+    mcp = {"mcpServers": {"opm-flow": {"type": "stdio", "command": "python3", "args": [
+        "${PLUGIN_ROOT}/scripts/launch.py", "--config", "${PLUGIN_ROOT}/site.json",
+        "--data-dir", "${PLUGIN_DATA}"]}}}
+    (tmp_path / "mcp.json").write_text(json.dumps(mcp))
+    (tmp_path / "site.json").write_text(json.dumps({"output_reader": "opm"}))
+    output = tmp_path / "plugin.zip"
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "package-for-dist.py"),
+                        str(tmp_path / "mcp.json"), str(tmp_path / "site.json"), "-o", str(output),
+                        "--no-output-tools"], capture_output=True, text=True, timeout=120, check=False)
+    assert r.returncode == 0, r.stderr
+    assert "output tools: left out" in r.stdout and "output reader" not in r.stdout
+    unpacked = tmp_path / "unpacked"
+    with zipfile.ZipFile(output) as archive:
+        names = set(archive.namelist())
+        archive.extractall(unpacked)
+    assert {"opm_flow_mcp/server.py", "opm_flow_mcp/ext/__init__.py", "requirements.txt"} <= names
+    assert not any(n.startswith("opm_flow_mcp/ext/output") for n in names), names
+    assert not any(Path(n).name in ("plots.py", "results.py", "readers.py") for n in names)
+    assert not {"requirements-opm.txt", "requirements-resdata.txt"} & names
+
+    # The launcher of such a plugin installs for no reader, whatever the configuration says.
+    launch = load_module("launch", unpacked / "scripts" / "launch.py")
+    assert launch.configured_reader(str(unpacked / "site.json"), tmp_path) == "none"
+    assert load_module("launch", ROOT / "scripts" / "launch.py").configured_reader(
+        str(unpacked / "site.json"), tmp_path) == "opm"
+
+    async def session() -> None:
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "opm_flow_mcp"], cwd=str(unpacked),
+            env={"OPM_MCP_LOG_FILE": str(tmp_path / "server.log"),
+                 "OPM_MCP_CONFIG": str(unpacked / "site.json")})
+        async with Client(params) as client:
+            tools = {t.name for t in (await client.list_tools()).tools}
+            assert {"validate_deck", "run_deck", "simulation_status", "submit_job"} <= tools
+            assert not any(t.startswith(("plot_", "extract_", "output_")) for t in tools), tools
+            assert "THE OUTPUT TOOLS ARE NOT AVAILABLE" in client.instructions
+            assert "built without them" in client.instructions
+            assert "plot_summary" not in client.instructions
+
+    asyncio.run(session())

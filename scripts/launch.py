@@ -6,8 +6,10 @@ Creates a virtual environment, installs requirements.txt (and, if all of it can 
 requirements-<reader>.txt for the output tools) into it with pip, and then runs the server
 (`python -m opm_flow_mcp`) with that environment's Python. <reader> is "output_reader" in the
 server's configuration file: "opm" (the default), "resdata", or "none" for no output tools and
-nothing more to install. The installation is repeated only when a requirements file, the reader
-or the Python version changes.
+nothing more to install. A plugin built without the output tools (package-for-dist.py
+--no-output-tools has no opm_flow_mcp/ext/output) counts as "none", whatever the configuration
+file says. The installation is repeated only when a requirements file, the reader or the Python
+version changes.
 
 A plugin built by package-for-dist.py --bundle-packages already has its packages, in
 site-packages/ next to bundle.json, which says which Python and processor they were built for
@@ -56,6 +58,8 @@ REQUIREMENTS = ROOT / "requirements.txt"
 # OUTPUT_READERS in opm_flow_mcp/server_config.py.
 OUTPUT_READERS = ("none", "opm", "resdata")
 DEFAULT_OUTPUT_READER = "opm"
+# The output tools are an optional part of the server; a plugin can be built without them.
+OUTPUT_TOOLS = ROOT / "opm_flow_mcp" / "ext" / "output"
 LOCK_TIMEOUT_SECONDS = 900.0
 # Written by package-for-dist.py: the packages in BUNDLED_PACKAGES and what they were built for.
 BUNDLE_MANIFEST = ROOT / "bundle.json"
@@ -148,7 +152,10 @@ def config_file(argument: str | None, data: Path) -> Path | None:
 
 def configured_reader(argument: str | None, data: Path) -> str:
     """The output reader the configuration file asks for. A file that cannot be read or has a
-    bad value gets a warning and the default (the server reports the problem in full)."""
+    bad value gets a warning and the default (the server reports the problem in full). Without
+    the output tools in this plugin there is nothing to read with: "none"."""
+    if not OUTPUT_TOOLS.is_dir():
+        return "none"
     path = config_file(argument, data)
     if path is None:
         return DEFAULT_OUTPUT_READER
@@ -257,7 +264,9 @@ def install(data: Path, reader: str, force: bool = False) -> None:
         run_logged([python, "-m", "pip", "install", "--disable-pip-version-check",
                     "-r", str(REQUIREMENTS)], log, "pip install -r requirements.txt")
         optional = optional_requirements(reader)
-        if not optional:
+        if not OUTPUT_TOOLS.is_dir():
+            say("this plugin has no output tools: no packages to install for them")
+        elif not optional:
             say(f"output_reader is {reader!r}: no packages for the output tools to install")
         else:
             say(f"installing the packages of the output reader {reader!r}: {' '.join(optional)}")

@@ -84,6 +84,16 @@ works on every platform and Python version; it goes to `dist/opm-flow-mcp-<versi
 `-o FILE`). The script does not start the server from it, since that would mean installing the
 packages first.
 
+### Leaving out the output tools
+
+With `--no-output-tools` the zip has no output tools (`output_inventory`, `extract_*`, `plot_*`):
+their code, `opm_flow_mcp/ext/output`, is not copied, and neither are the `requirements-<reader>.txt`
+files. The launcher of such a plugin installs only `requirements.txt`, and `--bundle-packages`
+bundles only that: no reader, numpy or matplotlib. The server validates, runs and monitors
+simulations and tells the model that it has no output tools, whatever `output_reader` in the
+configuration file says. (`"output_reader": "none"` also switches the tools off, but leaves their
+code in the zip.)
+
 ### Bundling the Python packages
 
 With `--bundle-packages` the Python packages are already installed in the zip, so the first start

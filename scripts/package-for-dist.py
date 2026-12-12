@@ -2,6 +2,7 @@
 """Build a redistributable zip of the OPM Flow MCP plugin.
 
     python scripts/package-for-dist.py MCP_JSON CONFIG_JSON [-o OUT.zip] [--flow DIR]
+                                       [--no-output-tools]
                                        [--bundle-packages [--python PYTHON] [--no-check]]
 
 The zip is an Agent Plugins 1.0.0 plugin, with plugin.json and mcp.json at the top of the archive,
@@ -12,11 +13,13 @@ that a client such as Claude or Codex can install as it is. It holds:
     <name of CONFIG_JSON>    a copy of CONFIG_JSON. MCP_JSON must pass it to the launcher as
                              ${PLUGIN_ROOT}/<name>, e.g. "--config", "${PLUGIN_ROOT}/config.json"
     scripts/launch.py        the launcher
-    opm_flow_mcp/            the server
+    opm_flow_mcp/            the server; without opm_flow_mcp/ext/output, the output tools
+                             (output_inventory, extract_*, plot_*), with --no-output-tools
     requirements*.txt        what the launcher installs with pip: requirements.txt and
                              requirements-<reader>.txt for the output tools, <reader> being
                              "output_reader" in CONFIG_JSON ("opm" by default, "resdata", or
-                             "none" for no output tools)
+                             "none" for no output tools). With --no-output-tools only
+                             requirements.txt
     flow/                    with --flow DIR: a copy of DIR. local.flow_binary in the bundled
                              configuration file is set to the flow executable in it, relative to
                              the plugin root (flow/bin/flow), which is how the server reads it
@@ -44,6 +47,12 @@ Python that runs this script). Build one such zip per platform and Python versio
 launcher uses the bundled packages with the Python that runs it if they fit, else with pythonX.Y
 from PATH (`py -X.Y` on Windows), and only when neither fits does it install the dependencies with
 pip, as without a bundle.
+
+--no-output-tools leaves the output tools out: the code that reads, extracts and plots the output
+files of a simulation (opm_flow_mcp/ext/output) is not in the zip, nor are the requirements files
+of the readers, and neither the launcher nor --bundle-packages installs a reader, numpy or
+matplotlib. The server from such a zip validates, runs and monitors simulations and tells the
+model that it has no output tools, whatever "output_reader" in CONFIG_JSON says.
 
 --flow DIR bundles flow: DIR must hold the flow executable (as bin/flow, as flow, or as the only
 file called flow somewhere below) and everything it needs that is not on every machine that uses
@@ -81,8 +90,11 @@ from types import ModuleType
 ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = ROOT / "scripts" / "launch.py"
 PACKAGE = "opm_flow_mcp"
-COPIED = ["plugin.json", "README.md", "LICENSE", "requirements.txt", "requirements-opm.txt",
-          "requirements-resdata.txt", "scripts/launch.py"]
+COPIED = ["plugin.json", "README.md", "LICENSE", "requirements.txt", "scripts/launch.py"]
+# The output tools, which --no-output-tools leaves out: their code (relative to PACKAGE) and the
+# requirements files of their readers.
+OUTPUT_TOOLS = "ext/output"
+OUTPUT_TOOLS_COPIED = ["requirements-opm.txt", "requirements-resdata.txt"]
 PLUGIN_ROOT = "${PLUGIN_ROOT}"
 PLUGIN_DATA = "${PLUGIN_DATA}"
 ROOT_REFERENCE = re.compile(r"\$\{PLUGIN_ROOT\}[/\\]([^\s\"']+)")
@@ -198,12 +210,19 @@ def check_references(servers: dict[str, dict], stage: Path, config_name: str) ->
             f"used. Add \"--config\", \"{PLUGIN_ROOT}/{config_name}\" to the args of the server.")
 
 
-def stage_sources(stage: Path, mcp_json: Path) -> None:
-    for name in COPIED:
+def stage_sources(stage: Path, mcp_json: Path, output_tools: bool = True) -> None:
+    """Copy the plugin's own files to stage; without output_tools, all but the output tools."""
+    for name in COPIED + (OUTPUT_TOOLS_COPIED if output_tools else []):
         (stage / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, stage / name)
-    shutil.copytree(ROOT / PACKAGE, stage / PACKAGE,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+    unwanted = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
+    left_out = None if output_tools else (ROOT / PACKAGE / OUTPUT_TOOLS).resolve()
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        skipped = set(unwanted(directory, names))
+        return skipped | {n for n in names if (Path(directory) / n).resolve() == left_out}
+
+    shutil.copytree(ROOT / PACKAGE, stage / PACKAGE, ignore=ignore)
     shutil.copyfile(mcp_json, stage / "mcp.json")
 
 
@@ -496,7 +515,12 @@ def smoke_test(python: str, stage: Path, servers: dict[str, dict], work: Path, r
         notes.append(f"server {name!r} started and offers {len(names)} tools: {', '.join(names)}")
         if flow_note:
             notes.append(flow_note)
-        if NO_OUTPUT_TOOLS in instructions and reader == "none":
+        if not (stage / PACKAGE / OUTPUT_TOOLS).is_dir():
+            if NO_OUTPUT_TOOLS not in instructions:
+                raise BuildError(f"server {name!r} offers output tools, although the plugin was "
+                                 f"built without them: {instructions}")
+            notes.append(f"server {name!r} offers no output tools: the plugin has none")
+        elif NO_OUTPUT_TOOLS in instructions and reader == "none":
             notes.append(f"server {name!r} offers no output tools: \"output_reader\" is \"none\"")
         elif NO_OUTPUT_TOOLS in instructions:
             reason = next((line.split(":", 1)[1].strip() for line in stderr_text.splitlines()
@@ -542,26 +566,29 @@ def build(args: argparse.Namespace) -> None:
     mcp = read_json(args.mcp_json, "MCP configuration")
     servers = mcp_servers(mcp, args.mcp_json)
     config = read_json(args.config, "server configuration")
-    reader = output_reader(config, args.config, launch)
-    reserved = {*(name.split("/")[0] for name in COPIED), "mcp.json", PACKAGE, FLOW_DIR, SSH_CONFIG,
+    reader = output_reader(config, args.config, launch)  # also checks the value
+    if args.no_output_tools:
+        reader = "none"
+    reserved = {*(name.split("/")[0] for name in COPIED + OUTPUT_TOOLS_COPIED), "mcp.json", PACKAGE, FLOW_DIR, SSH_CONFIG,
                 launch.BUNDLE_MANIFEST.name, launch.BUNDLED_PACKAGES.name}
     if args.config.name in reserved:
         raise BuildError(f"the configuration file cannot be called {args.config.name!r} (the plugin "
                          f"has a file of that name); rename it, e.g. to config.json")
     target = target_interpreter(args.python, launch) if args.bundle_packages else None
     output = (args.output or default_output(plugin, target, args.flow is not None, launch)).resolve()
+    tools = "without the output tools" if args.no_output_tools else f"with the output reader {reader!r}"
     if target is not None:
         say(f"building for Python {target['version']} ({target['ext_suffix']}, "
-            f"{target['machine']}) from {target['executable']}, with the output reader {reader!r}")
+            f"{target['machine']}) from {target['executable']}, {tools}")
     else:
         say(f"building without the Python packages: the launcher installs them at the first "
-            f"start, for the output reader {reader!r}")
+            f"start, {tools}")
 
     with tempfile.TemporaryDirectory(prefix="opm-flow-mcp-dist-") as tmp:
         work = Path(tmp)
         stage = work / "plugin"
         stage.mkdir()
-        stage_sources(stage, args.mcp_json)
+        stage_sources(stage, args.mcp_json, output_tools=not args.no_output_tools)
         flow, executables, local_runs, bundled_lines = None, [], True, []
         if args.flow is not None:
             folder = args.flow.expanduser().resolve()
@@ -624,7 +651,11 @@ def build(args: argparse.Namespace) -> None:
     if target is not None:
         print(f"  for Python {target['python']} ({target['ext_suffix']}) on {target['platform']} "
               f"{target['machine']}")
-    print(f"  output reader: {reader} (\"output_reader\" in {args.config.name})")
+    if args.no_output_tools:
+        print(f"  output tools: left out (--no-output-tools); no {PACKAGE}/{OUTPUT_TOOLS}, no reader, "
+              f"numpy or matplotlib")
+    else:
+        print(f"  output reader: {reader} (\"output_reader\" in {args.config.name})")
     if target is not None:
         print(f"  packages: {', '.join(f'{n} {v}' for n, v in packages.items())}")
     else:
@@ -660,6 +691,9 @@ def main() -> None:
     parser.add_argument("--flow", type=Path, metavar="DIR", help="a folder with flow (as bin/flow "
                         "or flow) and what it needs, to bundle as flow/; local.flow_binary in the "
                         "bundled configuration file is set to it, relative to the plugin root")
+    parser.add_argument("--no-output-tools", action="store_true", help="leave out the output "
+                        "tools (output_inventory, extract_*, plot_*): their code is not in the "
+                        "zip, and no reader, numpy or matplotlib is installed or bundled")
     parser.add_argument("--bundle-packages", action="store_true", help="install the Python "
                         "packages into the plugin (site-packages/), so that the first start needs "
                         "neither pip nor network access; the zip is then for one platform and "

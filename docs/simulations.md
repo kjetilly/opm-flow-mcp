@@ -5,7 +5,7 @@
 `plot_summary`, `plot_well_curves`, `plot_well_placement`, `plot_cell_slices`, `plot_grid_3d`) work on the machine the server runs on. The code is in
 [simulation/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/simulation),
 [tools/simulation_tools.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/tools/simulation_tools.py)
-and [results.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/results.py).
+and [results.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/ext/output/results.py).
 Jobs through a queueing system are described in [Jobs and clusters](clusters.md).
 
 ## Validating a deck
@@ -115,10 +115,11 @@ including runs started by hand, from a script or on CI.
 The output tools read flow's binary output with the package that `output_reader` in the
 [configuration file](configuration.md#output_reader) names: `opm.io.ecl` from the opm-common
 Python bindings (`"opm"`, the default) or [resdata](https://github.com/equinor/resdata)
-(`"resdata"`). [readers.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/readers.py)
+(`"resdata"`). [readers.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/ext/output/readers.py)
 gives both the interface of `opm.io.ecl`, so the tools return the same results with either.
-(The reader, numpy and matplotlib are optional packages, the `opm` and `resdata` extras; without
-them the server does not offer the output tools, and neither does it with `"none"`.)
+(The output tools are an optional extension, the package `opm_flow_mcp/ext/output`, and the reader,
+numpy and matplotlib are optional packages, the `opm` and `resdata` extras. Without the extension
+or the packages the server does not offer the output tools, and neither does it with `"none"`.)
 Grid geometry is computed from `COORD`/`ZCORN` with numpy, and plots are drawn with matplotlib's
 object API (no pyplot state, so the tools are thread-safe).
 
@@ -142,7 +143,7 @@ and a slice otherwise: `k` is a map of a layer, `j` an x–z section and `i` a y
 the real corner-point geometry, blanks inactive cells and marks well connections.
 
 Four more plots are in
-[plots.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/plots.py):
+[plots.py](https://github.com/kjetilly/opm-flow-mcp/blob/main/opm_flow_mcp/ext/output/plots.py):
 
 - `plot_well_curves` compares wells: one panel per well vector (`WOPR`, `WWCT`, `WBHP`, …) and
   one line per well, in the same colour in every panel. `wells` takes wildcards. Without

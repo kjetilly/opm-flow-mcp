@@ -164,12 +164,15 @@ resdata cannot read `ESMRY` summary files, only `SMSPEC`/`UNSMRY`, which flow wr
   python3 scripts/package-for-dist.py mcp.json local-config.json                          # -> dist/opm-flow-mcp-<version>.zip
   python3 scripts/package-for-dist.py mcp.json local-config.json --flow /path/to/opm-install
   python3.13 scripts/package-for-dist.py mcp.json local-config.json --bundle-packages     # -> dist/opm-flow-mcp-<version>-py3.13-<os>-<machine>.zip
+  python3 scripts/package-for-dist.py mcp.json local-config.json --no-output-tools        # without the extraction and plotting code
   ```
 
   `mcp.json` must pass the configuration file as `${PLUGIN_ROOT}/<its name>`. By default the zip
   has no Python packages: the launcher installs them with pip at the first start, as for a
   checkout. `--bundle-packages` puts them in the zip, so the first start needs neither pip nor
   network access; `output_reader` in the configuration file then decides which reader goes in.
+  `--no-output-tools` leaves the output tools (`output_inventory`, `extract_*`, `plot_*`) out
+  of the zip altogether, with the packages they need.
   Compiled packages only work on the platform and Python version they were built for, so build
   one such zip per operating system, processor and Python version. See
   [Installation and packaging](docs/packaging.md) for what goes into the zip.

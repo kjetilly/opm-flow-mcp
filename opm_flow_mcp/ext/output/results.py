@@ -7,7 +7,7 @@ tree), or resdata. Grid geometry is computed from COORD/ZCORN with numpy, and pl
 with matplotlib's object API (no pyplot state, so tools are thread-safe).
 
 All functions take an `arguments` dict, return JSON-serialisable dicts and raise
-ToolError on bad input, matching the tool implementations in opm_flow_mcp.py.
+ToolError on bad input, like the tool implementations in ../../tools/.
 
 numpy, matplotlib and the reader are optional packages (the `opm` and `resdata` extras): this
 module can be imported without them, and the server offers the output tools only when all
@@ -29,7 +29,8 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import readers, settings
+from ... import settings
+from . import readers
 
 try:
     import numpy as np

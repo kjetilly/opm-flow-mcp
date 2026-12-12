@@ -62,7 +62,7 @@ has every key. The file has three optional top-level keys:
 |---|---|
 | `"opm"` | The default. `opm.io.ecl` from the opm-common Python bindings: the `opm` package, or a build tree (`OPM_PYTHON_PATH`). Reads `ESMRY` summaries too. |
 | `"resdata"` | [resdata](https://github.com/equinor/resdata). Has wheels where `opm` has none and needs no Homebrew libraries on macOS; reads `SMSPEC`/`UNSMRY` summaries, not `ESMRY`. |
-| `"none"` | No output tools: the server does not offer them, and the launcher installs no packages for them. |
+| `"none"` | No output tools: the server does not offer them, and the launcher installs no packages for them. Their code is still in the plugin; [`package-for-dist.py --no-output-tools`](packaging.md#leaving-out-the-output-tools) leaves that out too. |
 
 The [launcher](packaging.md#the-launcher) reads the same file and installs
 `requirements-<reader>.txt` (the reader, numpy and matplotlib) with `--install-only` as well as

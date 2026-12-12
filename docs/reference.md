@@ -31,17 +31,17 @@ site, or build it as described in [Development](development.md#building-this-doc
    :members:
 ```
 
-### `opm_flow_mcp.results`
+### `opm_flow_mcp.ext.output.results`
 
 ```{eval-rst}
-.. automodule:: opm_flow_mcp.results
+.. automodule:: opm_flow_mcp.ext.output.results
    :members:
 ```
 
-### `opm_flow_mcp.readers`
+### `opm_flow_mcp.ext.output.readers`
 
 ```{eval-rst}
-.. automodule:: opm_flow_mcp.readers
+.. automodule:: opm_flow_mcp.ext.output.readers
    :members:
 ```
 
