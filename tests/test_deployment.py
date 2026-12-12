@@ -206,7 +206,8 @@ class Deployment:
             else "no cluster, jobs run on this machine"
         )
         return (
-            f"{mode}; scheduler {q['scheduler']} on {q['hostname'] or 'this machine'}; queues {names}; "
+            f"{mode}; scheduler {q['scheduler']} on {q['hostname'] or 'this machine'} "
+            f"(commands run {q.get('runs')}); queues {names}; "
             f"local runs {'enabled' if q['local_runs_enabled'] else 'disabled'}; "
             f"configuration {q['configuration_file']}"
         )
