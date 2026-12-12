@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import getpass
+import os
 import shlex
 import subprocess
 from collections.abc import Callable
@@ -35,12 +36,23 @@ def bash_quote(word: str) -> str:
 
 
 def default_username() -> str | None:
-    """This machine's user (getpass.getuser()), the user ssh logs in as with
-    cluster.enforce_ssh_user, or None when it cannot be determined."""
-    try:
-        return getpass.getuser() or None
-    except (OSError, KeyError, ImportError):
-        return None
+    """This machine's user, the user ssh logs in as with cluster.enforce_ssh_user, or None
+    when it cannot be determined.
+
+    getpass.getuser() comes first. It reads the environment variables LOGNAME, USER, LNAME
+    and USERNAME, and on Windows nothing else (there is no pwd module to fall back on); an MCP
+    client may start the server without any of them. os.getlogin() then asks the operating
+    system (GetUserNameW on Windows). Blanks and line ends around a name are removed, and a
+    name that is blank is skipped, so the ssh destination is never "@host".
+    """
+    for lookup in (getpass.getuser, os.getlogin):
+        try:
+            name = lookup()
+        except (OSError, KeyError, ImportError):
+            continue
+        if name and name.strip():
+            return name.strip()
+    return None
 
 
 class SshRunner:

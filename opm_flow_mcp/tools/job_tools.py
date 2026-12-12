@@ -35,8 +35,9 @@ def get_cluster() -> Cluster:
             )
             _cluster = Cluster(config, store=settings.job_store())
             logger.info(
-                "cluster target: %s (configuration: %s, queues: %s)",
+                "cluster target: %s, commands run %s (configuration: %s, queues: %s)",
                 config.target,
+                _cluster.files.where,
                 config.source,
                 [q.name for q in config.queues],
             )

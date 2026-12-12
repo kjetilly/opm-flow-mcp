@@ -1846,13 +1846,46 @@ def test_enforce_ssh_user_logs_in_as_this_user(monkeypatch) -> None:
         {"cluster": {**data, "enforce_ssh_user": True}}, "test"
     ).cluster.enforce_ssh_user
 
-    # Without a user name to be had, ssh is given the hostname alone and picks the user itself.
-    def no_user() -> str:
-        raise OSError("No username set in the environment")
 
-    monkeypatch.setattr(getpass, "getuser", no_user)
-    runner = Cluster(config).runner
-    assert runner.username is None and runner.wrap(["squeue"])[-2] == "computecluster"
+
+def test_enforce_ssh_user_without_user_variables(monkeypatch) -> None:
+    """On Windows getpass.getuser() reads only the environment variables LOGNAME, USER, LNAME
+    and USERNAME, which an MCP client may not pass to the server: the user name then comes from
+    the operating system (os.getlogin). A blank name, or one with a line end, is never used, so
+    the ssh destination is never "@host"; with no name at all the configuration is rejected."""
+    data = {
+        "scheduler": "slurm",
+        "hostname": "computecluster",
+        "enforce_ssh_user": True,
+        "queues": [{"name": "q", "cores_per_node": 4}],
+    }
+    config = ClusterConfig.from_dict(data, "test")
+    for name in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(sys.modules, "pwd", None)  # as on Windows: no pwd module
+    with pytest.raises(OSError):
+        getpass.getuser()
+    monkeypatch.setattr(os, "getlogin", lambda: "winuser")
+    assert Cluster(config).runner.wrap(["squeue"])[-2] == "winuser@computecluster"
+
+    # Blanks and line ends around a name are removed; a blank name is skipped.
+    monkeypatch.setenv("USERNAME", "envuser\r\n")
+    assert Cluster(config).runner.target == "envuser@computecluster"
+    monkeypatch.setenv("USERNAME", "  ")
+    assert Cluster(config).runner.target == "winuser@computecluster"
+
+    def no_login() -> str:
+        raise OSError("no login name")
+
+    monkeypatch.setattr(os, "getlogin", no_login)
+    with pytest.raises(ConfigError, match="'enforce_ssh_user' is true") as err:
+        Cluster(config)
+    assert "<user>@computecluster" in str(err.value)
+    # Not needed (and so no error) with a user in the hostname or without enforce_ssh_user.
+    own = Cluster(ClusterConfig.from_dict({**data, "hostname": "me@computecluster"}, "test"))
+    assert own.runner.target == "me@computecluster"
+    off = Cluster(ClusterConfig.from_dict({**data, "enforce_ssh_user": False}, "test"))
+    assert off.runner.target == "computecluster"
 
 
 def test_command_input_keeps_unix_line_endings() -> None:

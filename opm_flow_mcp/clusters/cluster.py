@@ -9,7 +9,7 @@ from typing import Any
 from ..runners import CommandError, RemoteFileError, RemoteFiles, get_runner
 from ..runners.ssh_runner import default_username
 from .base_submitter import BaseSubmitter, Runner
-from .cluster_config import ClusterConfig, Queue
+from .cluster_config import ClusterConfig, ConfigError, Queue
 from .get_submitter import get_submitter
 from .job import FINAL_STATES, JobError, JobSpec
 from .job_monitor import JobMonitor
@@ -49,8 +49,7 @@ class Cluster:
             ssh_config=config.ssh_config,
             shell_init=config.shell_init,
             login_shell=config.login_shell,
-            # cluster.enforce_ssh_user: log in as this machine's user (ssh <user>@<hostname>).
-            username=default_username() if config.enforce_ssh_user else None,
+            username=self.ssh_username(config),
         )
         self.submitter = submitter or get_submitter(config.scheduler, self.runner)
         # Directories that path_map maps to this machine are listed here, not on the host.
@@ -60,6 +59,24 @@ class Cluster:
         self.registry = JobRegistry(config.target, store)
         self.monitor = JobMonitor(self.submitter, self.files, self.registry)
         self.job_script = JobScript(config.setup_commands)
+
+    @staticmethod
+    def ssh_username(config: ClusterConfig) -> str | None:
+        """The user ssh logs in as: this machine's user with cluster.enforce_ssh_user (ssh
+        <user>@<hostname>), else None (ssh picks the user). Raises ConfigError when the user is
+        to be enforced but cannot be determined, instead of leaving ssh to guess."""
+        if not config.enforce_ssh_user or not config.hostname or "@" in config.hostname:
+            return None
+        username = default_username()
+        if username is None:
+            raise ConfigError(
+                f"'enforce_ssh_user' is true in {config.source}, but the user name on this "
+                "machine could not be determined: none of the environment variables LOGNAME, "
+                "USER, LNAME and USERNAME is set for the server, and the operating system did "
+                "not give one either. Write the user into the hostname "
+                f"(\"hostname\": \"<user>@{config.hostname}\"), or set 'enforce_ssh_user' to false."
+            )
+        return username
 
     # -- queues --
 
