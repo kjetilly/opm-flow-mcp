@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import shlex
 import subprocess
-import sys
 
 from .command_error import CommandError
 
@@ -26,7 +25,6 @@ class LocalRunner:
     """
 
     where = "on this machine"
-    python = sys.executable  # a Python 3 interpreter on the machine the commands run on
 
     def __init__(self, default_timeout: float = 60.0) -> None:
         self.default_timeout = default_timeout

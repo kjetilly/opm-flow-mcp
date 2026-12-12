@@ -10,7 +10,6 @@ def get_runner(
     hostname: str | None = None,
     *,
     timeout: float = 60.0,
-    python: str | None = None,
     **ssh_settings: Any,
 ) -> LocalRunner | SshRunner:
     """The runner for commands on `hostname`, or on this machine when hostname is None.
@@ -20,12 +19,9 @@ def get_runner(
     """
     local = LocalRunner(default_timeout=timeout)
     if hostname is None:
-        if python:
-            local.python = python
         return local
     return SshRunner(
         local,
         hostname,
-        python=python or "python3",
         **{k: v for k, v in ssh_settings.items() if v is not None},
     )

@@ -44,7 +44,6 @@ class Cluster:
         self.runner = runner or get_runner(
             config.hostname,
             timeout=config.command_timeout_seconds,
-            python=config.python,
             ssh_command=config.ssh_command,
             ssh_options=config.ssh_options,
             ssh_config=config.ssh_config,
@@ -54,7 +53,10 @@ class Cluster:
             username=default_username() if config.enforce_ssh_user else None,
         )
         self.submitter = submitter or get_submitter(config.scheduler, self.runner)
-        self.files = RemoteFiles(self.runner)
+        # Directories that path_map maps to this machine are listed here, not on the host.
+        self.files = RemoteFiles(
+            self.runner, local=config.hostname is None, to_local=self.to_local
+        )
         self.registry = JobRegistry(config.target, store)
         self.monitor = JobMonitor(self.submitter, self.files, self.registry)
         self.job_script = JobScript(config.setup_commands)
@@ -219,6 +221,7 @@ class Cluster:
                     if st["exists"]
                     else ""
                 )
+                + (f" ({st['error']})" if st.get("error") else "")
             )
         deck_posix = PurePosixPath(normalize(deck))
         out = (

@@ -170,7 +170,7 @@ opm_flow_mcp/
     get_runner.py          get_runner(hostname)
     command_error.py       CommandError: explanation + command, return code, stdout, stderr
     json_output.py         run_json / parse_json
-    remote_files.py        RemoteFiles: mkdir, stat, list, tail through a runner
+    remote_files.py        RemoteFiles: mkdir, stat, list, tail (os here, ls/tail/mkdir on the host)
   clusters/              queueing systems
     cluster.py             Cluster: submit, job_status, cancel, list_output_files, list_queues
     cluster_config.py      ClusterConfig, Queue (the JSON configuration file)

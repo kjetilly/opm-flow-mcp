@@ -76,7 +76,6 @@ class SshRunner:
         ssh_config: str | None = None,
         shell_init: str | None = None,
         login_shell: bool = True,
-        python: str = "python3",
     ) -> None:
         self._run = runner
         self.hostname = hostname
@@ -88,7 +87,6 @@ class SshRunner:
         self.ssh_config = ssh_config
         self.shell_init = shell_init
         self.login_shell = login_shell
-        self.python = python
         self.where = f"through ssh on host {self.target!r}"
 
     @property

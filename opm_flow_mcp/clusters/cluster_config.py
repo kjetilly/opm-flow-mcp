@@ -53,7 +53,7 @@ class ClusterConfig:
     default_queue: str | None = None
     flow_binary: str = "flow"
     mpi_command: list[str] = field(default_factory=lambda: ["mpirun", "-np", "{cores}"])
-    python: str | None = None
+    python: str | None = None  # no longer used; accepted so older files still load
     ssh_command: str | None = None
     ssh_options: list[str] | None = None
     ssh_config: str | None = None

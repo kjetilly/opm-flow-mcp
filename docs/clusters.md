@@ -32,8 +32,12 @@ flowchart LR
   `cancel()` asks it to cancel jobs.
   `get_submitter(scheduler, runner)` picks the class by name.
 - `RemoteFiles(runner)` does file access where the jobs run (checking the deck, creating the
-  output directory, listing files, reading the log): a small Python helper runs there and
-  answers in JSON.
+  output directory, listing files, reading the log). No Python runs on the execution host. Without
+  a `hostname` everything is done on this machine with `os`. On an ssh host the operations are
+  `mkdir -p`, `ls -ld` and `tail -c`, and their output is parsed. A directory that `path_map`
+  maps to this machine is listed here (falling back to the host when the local directory is
+  missing); any other directory is listed with `ls -al` on the host (numeric owners, times in
+  epoch seconds; GNU and BSD `ls` both work).
 - `Cluster` puts these together with the configuration, the `PathMap`, the `JobRegistry` and the
   `JobMonitor`, and is what the tools call.
 

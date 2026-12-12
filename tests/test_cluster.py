@@ -13,8 +13,9 @@ OPM_MCP_TEST_SLURM_HOST is set:
     OPM_MCP_TEST_SLURM_DECK=/home/OPM/opm-data-master/spe1/SPE1CASE1.DATA \\
     OPM_MCP_TEST_SLURM_QUEUE=opm OPM_MCP_TEST_SLURM_CORES=8 uv run pytest -s tests/test_cluster.py -k slurm
 
-Not tested: reading cluster output files through a mapped local path (path_map), which needs
-a shared file system between this machine and the cluster.
+Reading cluster output files through a mapped local path (path_map) is tested with this
+machine standing in for both sides; a real shared file system between this machine and the
+cluster is not.
 """
 
 import asyncio
@@ -47,7 +48,15 @@ from opm_flow_mcp.clusters import (
     SlurmSubmitter,
 )
 from opm_flow_mcp.clusters.lsf.lsf_submitter import RE_BSUB_JOB
-from opm_flow_mcp.runners import CommandError, LocalRunner, SshRunner, run_json
+from opm_flow_mcp.runners import (
+    CommandError,
+    LocalRunner,
+    RemoteFileError,
+    RemoteFiles,
+    SshRunner,
+    run_json,
+)
+from opm_flow_mcp.runners.remote_files import MARKER, parse_ls_listing
 from opm_flow_mcp.server_config import ServerConfig
 from opm_flow_mcp.simulation import FlowOptions
 
@@ -1561,14 +1570,177 @@ def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
     assert all(q["scheduler_info"] for q in queues["queues"]), (
         queues
     )  # the live bqueues answer
-    # Files on the host are reached through the same login shell (multi-line python -c ... script).
-    assert cluster.files.stat(str(home / ".bash_profile"))["exists"] is True
+    # Files on the host are reached through the same login shell, with ls, tail and mkdir; the
+    # banner from .bash_profile is not mistaken for their output.
+    files = cluster.files
+    assert files.local is False
+    assert files.stat(str(home / ".bash_profile"))["exists"] is True
+    out = tmp_path / "out" / "run1"
+    files.mkdir(str(out))
+    assert files.stat(str(out)) == {
+        "path": str(out),
+        "exists": True,
+        "is_file": False,
+        "is_dir": True,
+    }
+    (out / "CASE.job.log").write_text("first\nsecond\nthird æøå\n")
+    (out / "sub").mkdir()
+    listing = files.list(str(out))
+    assert [(f["name"], f["is_dir"]) for f in listing] == [
+        ("CASE.job.log", False),
+        ("sub", True),
+    ]
+    assert listing[0]["size_bytes"] == (out / "CASE.job.log").stat().st_size
+    assert abs(listing[0]["modified"] - (out / "CASE.job.log").stat().st_mtime) < 1
+    last_line = "third æøå\n"
+    tail = files.tail(str(out / "CASE.job.log"), max_bytes=len(last_line.encode()))
+    assert tail["text"] == last_line and tail["size_bytes"] == len(
+        "first\nsecond\nthird æøå\n".encode()
+    )
+    with pytest.raises(RemoteFileError) as missing:
+        files.tail(str(out / "missing.json"))
+    assert missing.value.error_type == "FileNotFoundError"
+    assert files.stat(str(out / "missing.json"))["exists"] is False
 
     # Without the login shell the scheduler is not found, and the error says what to do.
     plain = Cluster(ClusterConfig.from_dict({**data, "login_shell": False}, "test"))
     assert plain.runner.wrap(["bqueues"])[-1] == "bqueues"
     error = plain.list_queues()["scheduler_query_error"]
     assert error["return_code"] == 127 and "login_shell" in error["explanation"], error
+
+
+def test_ls_output_is_parsed() -> None:
+    """The output of `ls -alnL` with epoch times, from GNU ls (a symlink to nothing shows as
+    '?') and from BSD ls (an '@' after the mode), with a login banner in front."""
+    gnu = (
+        "Welcome to the cluster\n"
+        "total 12\n"
+        "drwxr-xr-x. 3 1000 1000 4096 1702380000 .\n"
+        "drwxr-xr-x  9 1000 1000 4096 1702370000 ..\n"
+        "l????????? ? ?    ?       ?          ? broken\n"
+        "-rw-r--r--+ 1 1000 1000 123456789 1702380123 SPE1CASE1.UNRST\n"
+        "drwxr-xr-x  2 1000 1000 4096 999999999 old dir\n"
+    )
+    entries = parse_ls_listing(gnu)
+    assert [e["name"] for e in entries] == [".", "..", "SPE1CASE1.UNRST", "old dir"]
+    assert entries[2] == {
+        "name": "SPE1CASE1.UNRST",
+        "size_bytes": 123456789,
+        "modified": 1702380123.0,
+        "is_dir": False,
+        "is_file": True,
+    }
+    assert entries[3]["is_dir"] and entries[3]["modified"] == 999999999.0
+    bsd = (
+        "total 8\n"
+        "drwxr-xr-x@ 4 501  20   128 1702380000 .\n"
+        "-rw-r--r--@ 1 501  20  1234 1702380000 CASE.DBG\n"
+        "lrwxr-xr-x  1 501  20     7 1702380000 link -> nowhere\n"
+    )
+    assert [(e["name"], e["is_file"]) for e in parse_ls_listing(bsd)] == [
+        (".", False),
+        ("CASE.DBG", True),
+        ("link", False),
+    ]
+
+
+class RecordingRunner:
+    """Runs commands on this machine, as if it were the cluster, and records them."""
+
+    where = "through ssh on host 'cluster'"
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(cmd)
+        return LocalRunner()(cmd, **kwargs)
+
+
+def test_mapped_directories_are_listed_locally(tmp_path: Path) -> None:
+    """A directory on the cluster that path_map maps to this machine is listed here, without a
+    command on the cluster; any other directory is listed with ls on the cluster. No Python and
+    no base64 are run there."""
+    local = tmp_path / "local"
+    (local / "run1" / "sub").mkdir(parents=True)
+    (local / "run1" / "CASE.EGRID").write_bytes(b"x" * 10)
+    (local / "run1" / "dangling").symlink_to(local / "nowhere")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "CASE.UNRST").write_bytes(b"y" * 5)
+    config = ClusterConfig.from_dict(
+        {
+            "scheduler": "slurm",
+            "hostname": "cluster",
+            "queues": [{"name": "q", "cores_per_node": 4}],
+            "path_map": [{"local": str(local), "remote": "/remote/runs"}],
+        },
+        "test",
+    )
+    runner = RecordingRunner()
+    cluster = Cluster(config, runner=runner, submitter=LsfSubmitter(runner))
+
+    listing = cluster.files.list("/remote/runs/run1")
+    assert runner.calls == []
+    # The symlink to nothing is left out, as ls -L on the cluster leaves it out.
+    assert [(f["name"], f["is_dir"]) for f in listing] == [
+        ("CASE.EGRID", False),
+        ("sub", True),
+    ]
+    assert listing[0]["size_bytes"] == 10
+
+    # The same through list_job_output_files: local paths come with the listing.
+    cluster.registry.add({"job_id": "7", "output_dir": "/remote/runs/run1"})
+    files = cluster.list_output_files("7")
+    assert runner.calls == []
+    assert files["output_dir_local"] == str(local / "run1")
+    assert [f["local_path"] for f in files["files"]] == [
+        str(local / "run1" / "CASE.EGRID"),
+        str(local / "run1" / "sub"),
+    ]
+    assert files["total_size_bytes"] == sum(f["size_bytes"] for f in files["files"])
+
+    # Not mapped: ls on the cluster (here: this machine, through sh).
+    listing = cluster.files.list(str(elsewhere))
+    assert [(f["name"], f["size_bytes"]) for f in listing] == [("CASE.UNRST", 5)]
+    assert len(runner.calls) == 1
+    cmd = runner.calls[0]
+    assert cmd[:2] == ["sh", "-c"] and cmd[-1] == str(elsewhere)
+    assert "ls -lnL" in cmd[2] and MARKER in cmd[2]
+    # Mapped, but the directory is not there on this machine (share not mounted): ls on the cluster.
+    with pytest.raises(RemoteFileError) as error:
+        cluster.files.list("/remote/runs/not_here")
+    assert error.value.error_type == "FileNotFoundError" and len(runner.calls) == 2
+
+    # stat, mkdir and tail go to the cluster as ls, mkdir and tail.
+    assert cluster.files.stat(str(elsewhere / "CASE.UNRST"))["is_file"]
+    cluster.files.mkdir(str(elsewhere / "new"))
+    assert cluster.files.tail(str(elsewhere / "CASE.UNRST"), 3) == {
+        "path": str(elsewhere / "CASE.UNRST"),
+        "size_bytes": 5,
+        "text": "yyy",
+    }
+    assert (elsewhere / "new").is_dir()
+    for cmd in runner.calls:
+        line = " ".join(cmd)
+        assert "python" not in line and "base64" not in line
+        assert "\n" not in line and "!" not in line and "'" not in cmd[2]
+
+
+def test_local_cluster_files_need_no_commands(tmp_path: Path) -> None:
+    """Without a hostname every file operation is done here, with os, and nothing is run."""
+    runner = CannedRunner({})  # any command would fail with KeyError
+    files = RemoteFiles(runner, local=True)
+    out = tmp_path / "a" / "b"
+    files.mkdir(str(out))
+    (out / "x.log").write_text("hello world")
+    assert files.stat(str(out / "x.log"))["is_file"]
+    assert [f["name"] for f in files.list(str(out))] == ["x.log"]
+    assert files.tail(str(out / "x.log"), 5)["text"] == "world"
+    with pytest.raises(RemoteFileError) as error:
+        files.tail(str(out / "missing"))
+    assert error.value.error_type == "FileNotFoundError"
+    assert runner.calls == []
 
 
 def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
