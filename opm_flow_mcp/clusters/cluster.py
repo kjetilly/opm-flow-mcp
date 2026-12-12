@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..runners import CommandError, RemoteFileError, RemoteFiles, get_runner
+from ..runners.ssh_runner import default_username
 from .base_submitter import BaseSubmitter, Runner
 from .cluster_config import ClusterConfig, Queue
 from .get_submitter import get_submitter
@@ -37,7 +38,9 @@ class Cluster:
         self.runner = runner or get_runner(
             config.hostname, timeout=config.command_timeout_seconds, python=config.python,
             ssh_command=config.ssh_command, ssh_options=config.ssh_options, ssh_config=config.ssh_config,
-            shell_init=config.shell_init, login_shell=config.login_shell)
+            shell_init=config.shell_init, login_shell=config.login_shell,
+            # cluster.enforce_ssh_user: log in as this machine's user (ssh <user>@<hostname>).
+            username=default_username() if config.enforce_ssh_user else None)
         self.submitter = submitter or get_submitter(config.scheduler, self.runner)
         self.files = RemoteFiles(self.runner)
         self.registry = JobRegistry(config.target, store)

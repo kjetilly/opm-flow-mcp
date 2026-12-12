@@ -45,6 +45,7 @@ class ClusterConfig:
     scheduler: str
     queues: list[Queue]
     hostname: str | None = None
+    enforce_ssh_user: bool = False
     default_queue: str | None = None
     flow_binary: str = "flow"
     mpi_command: list[str] = field(default_factory=lambda: ["mpirun", "-np", "{cores}"])
@@ -95,7 +96,7 @@ class ClusterConfig:
 
 _TOP_KEYS = {
     "hostname", "scheduler", "queues", "default_queue", "flow_binary", "mpi_command", "python", "ssh_command",
-    "ssh_options", "ssh_config", "shell_init", "login_shell", "setup_commands", "work_dir", "command_timeout_seconds", "path_map",
+    "enforce_ssh_user", "ssh_options", "ssh_config", "shell_init", "login_shell", "setup_commands", "work_dir", "command_timeout_seconds", "path_map",
 }
 _QUEUE_KEYS = {"name", "cores_per_node", "memory_gb_per_node", "max_wall_time_minutes", "description", "submit_args"}
 
@@ -181,9 +182,10 @@ class _Parser:
                 setattr(config, key, self.str_list(data[key], key))
         if data.get("ssh_config") is not None:
             config.ssh_config = self.ssh_config(data["ssh_config"])
-        if data.get("login_shell") is not None:
-            self.expect(isinstance(data["login_shell"], bool), "'login_shell' must be true or false")
-            config.login_shell = data["login_shell"]
+        for key in ("login_shell", "enforce_ssh_user"):
+            if data.get(key) is not None:
+                self.expect(isinstance(data[key], bool), f"{key!r} must be true or false")
+                setattr(config, key, data[key])
         if data.get("command_timeout_seconds") is not None:
             t = data["command_timeout_seconds"]
             self.expect(isinstance(t, (int, float)) and t > 0, "'command_timeout_seconds' must be a positive number")

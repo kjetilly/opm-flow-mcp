@@ -23,7 +23,8 @@ flowchart LR
 - A **runner** ([runners/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/runners))
   is a callable with the signature of `subprocess.run`: `runner(cmd, input=…, timeout=…, check=…)`.
   `LocalRunner` calls `subprocess.run`. `SshRunner` wraps another runner and turns each command
-  into `ssh <hostname> <command>`. `get_runner(hostname)` returns the right one. Nothing else in
+  into `ssh <hostname> <command>`, or `ssh <user>@<hostname> <command>` with the local user name
+  when `enforce_ssh_user` is set. `get_runner(hostname)` returns the right one. Nothing else in
   the server calls `subprocess` for these commands, so a test can pass any callable in its place.
 - A **submitter** ([clusters/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/clusters))
   knows one queueing system and is given a runner: `SlurmSubmitter(runner)`. Calling it submits a

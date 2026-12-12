@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import getpass
 import shlex
 import subprocess
 from collections.abc import Callable
@@ -26,8 +27,21 @@ def bash_quote(word: str) -> str:
     return "$'" + "".join(_ANSI_C_ESCAPES.get(ch, ch) for ch in word) + "'"
 
 
+def default_username() -> str | None:
+    """This machine's user (getpass.getuser()), the user ssh logs in as with
+    cluster.enforce_ssh_user, or None when it cannot be determined."""
+    try:
+        return getpass.getuser() or None
+    except (OSError, KeyError, ImportError):
+        return None
+
+
 class SshRunner:
     """Wraps another runner: every command becomes `ssh <hostname> bash -lc '<command>'`.
+
+    With a `username` the destination is `<username>@<hostname>` instead, and the user name on
+    the command line takes precedence over a `User` line in the ssh configuration. A hostname that
+    already has a user (`someone@host`) is used as it is.
 
     The command runs in a bash *login* shell (`login_shell`, on by default), because the shell
     that ssh starts for a command is not a login shell and on many clusters does not have the
@@ -45,17 +59,24 @@ class SshRunner:
     DEFAULT_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
 
     def __init__(self, runner: Callable[..., subprocess.CompletedProcess[str]], hostname: str, *,
-                 ssh_command: str = "ssh", ssh_options: list[str] | None = None, ssh_config: str | None = None,
-                 shell_init: str | None = None, login_shell: bool = True, python: str = "python3") -> None:
+                 username: str | None = None, ssh_command: str = "ssh", ssh_options: list[str] | None = None,
+                 ssh_config: str | None = None, shell_init: str | None = None, login_shell: bool = True,
+                 python: str = "python3") -> None:
         self._run = runner
         self.hostname = hostname
+        self.username = None if "@" in hostname else username
         self.ssh_command = ssh_command
         self.ssh_options = list(self.DEFAULT_OPTIONS if ssh_options is None else ssh_options)
         self.ssh_config = ssh_config
         self.shell_init = shell_init
         self.login_shell = login_shell
         self.python = python
-        self.where = f"through ssh on host {hostname!r}"
+        self.where = f"through ssh on host {self.target!r}"
+
+    @property
+    def target(self) -> str:
+        """The ssh destination: `<username>@<hostname>`, or the hostname alone without a user name."""
+        return f"{self.username}@{self.hostname}" if self.username else self.hostname
 
     def ssh(self) -> list[str]:
         """ssh and its options, up to the host name."""
@@ -68,22 +89,22 @@ class SshRunner:
             script = shlex.join(str(c) for c in cmd)
             if self.shell_init:
                 script = f"{self.shell_init}\n{script}"
-            return [*self.ssh(), self.hostname, script]
+            return [*self.ssh(), self.target, script]
         script = " ".join(bash_quote(str(c)) for c in cmd)
         if self.shell_init:
             init = self.shell_init
             if "\n" in init or "\r" in init or "!" in init:
                 init = f"eval {bash_quote(init)}"
             script = f"{init}; {script}"
-        return [*self.ssh(), self.hostname, f"bash -lc {shlex.quote(script)}"]
+        return [*self.ssh(), self.target, f"bash -lc {shlex.quote(script)}"]
 
     def hint(self, returncode: int) -> str:
         if returncode == 255:
             config = (f", or a problem with the ssh configuration file {self.ssh_config} (used instead of "
                       "~/.ssh/config)" if self.ssh_config else "")
-            return (f" Return code 255 comes from ssh itself: the connection to {self.hostname!r} failed "
-                    f"(host unreachable, unknown host name, or key-based login not set up{config}; password "
-                    "prompts are disabled with BatchMode=yes). See stderr below.")
+            return (f" Return code 255 comes from ssh itself: the connection to {self.target!r} failed "
+                    f"(host unreachable, unknown host name, wrong user name, or key-based login not set "
+                    f"up{config}; password prompts are disabled with BatchMode=yes). See stderr below.")
         if returncode == 127:
             return (f" Return code 127 means the remote shell on {self.hostname!r} did not find the command. "
                     + ("The command ran in a bash login shell (bash -lc), so it is not on the PATH that "

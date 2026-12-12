@@ -18,6 +18,7 @@ a shared file system between this machine and the cluster.
 """
 
 import asyncio
+import getpass
 import json
 import os
 import shlex
@@ -104,6 +105,7 @@ def test_remote_path_translation_errors() -> None:
      "used twice"),
     ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}], "default_queue": "x"}, "default_queue"),
     ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}], "hostnme": "x"}, "unknown key"),
+    ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}], "enforce_ssh_user": "yes"}, "'enforce_ssh_user' must be true or false"),
     ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}], "path_map": [{"local": "H:"}]}, "path_map"),
 ])
 def test_config_validation(data, message) -> None:
@@ -909,6 +911,43 @@ def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
     # It belongs to the cluster section of the server's configuration file.
     server = ServerConfig.from_dict({"cluster": {**data, "ssh_config": str(ssh_config)}}, "test")
     assert server.cluster.ssh_config == str(ssh_config)
+
+
+def test_enforce_ssh_user_logs_in_as_this_user(monkeypatch) -> None:
+    """cluster.enforce_ssh_user (default false) runs ssh as `ssh <user>@<hostname>`, the user
+    being getpass.getuser(); a hostname that already has a user is used as it is."""
+    data = {"scheduler": "slurm", "hostname": "computecluster", "queues": [{"name": "q", "cores_per_node": 4}]}
+    monkeypatch.setattr(getpass, "getuser", lambda: "localme")
+
+    # Off by default: the hostname alone, and ssh (or its configuration's User line) picks the user.
+    default = ClusterConfig.from_dict(data, "test")
+    assert default.enforce_ssh_user is False
+    runner = Cluster(default).runner
+    assert runner.username is None and runner.wrap(["squeue"])[-2] == "computecluster"
+    off = Cluster(ClusterConfig.from_dict({**data, "enforce_ssh_user": False}, "test")).runner
+    assert off.wrap(["squeue"])[-2] == "computecluster"
+
+    config = ClusterConfig.from_dict({**data, "enforce_ssh_user": True}, "test")
+    assert config.enforce_ssh_user is True
+    runner = Cluster(config).runner
+    assert runner.username == "localme" and runner.target == "localme@computecluster"
+    assert runner.wrap(["squeue"])[-2:] == ["localme@computecluster", "bash -lc squeue"]
+    assert "'localme@computecluster'" in runner.hint(255) and "localme@computecluster" in runner.where
+    runner.login_shell = False
+    assert runner.wrap(["squeue"])[-2:] == ["localme@computecluster", "squeue"]
+    # A user in the hostname is kept.
+    runner = Cluster(ClusterConfig.from_dict({**data, "enforce_ssh_user": True, "hostname": "other@computecluster"},
+                                             "test")).runner
+    assert runner.username is None and runner.wrap(["squeue"])[-2] == "other@computecluster"
+    # It belongs to the cluster section of the server's configuration file.
+    assert ServerConfig.from_dict({"cluster": {**data, "enforce_ssh_user": True}}, "test").cluster.enforce_ssh_user
+
+    # Without a user name to be had, ssh is given the hostname alone and picks the user itself.
+    def no_user() -> str:
+        raise OSError("No username set in the environment")
+    monkeypatch.setattr(getpass, "getuser", no_user)
+    runner = Cluster(config).runner
+    assert runner.username is None and runner.wrap(["squeue"])[-2] == "computecluster"
 
 
 def test_command_input_keeps_unix_line_endings() -> None:

@@ -216,7 +216,8 @@ of these wins:
 - `local` is about runs on this machine: `flow_binary`, and `enabled: false` to allow cluster
   runs only.
 - `cluster` describes one cluster: the `scheduler` (`slurm`, `lsf` or `local`), the `hostname` to
-  reach with ssh (leave it out to run the scheduler commands here), the `queues`, the commands to
+  reach with ssh (leave it out to run the scheduler commands here; `enforce_ssh_user: true` logs
+  in as `<local user>@<hostname>`, the user from `getpass.getuser()`), the `queues`, the commands to
   run before flow, a `path_map` from local paths to cluster paths and, optionally, an
   `ssh_config` file that is passed to ssh as `-F` (and bundled into the plugin by
   `package-for-dist.py`). ssh must work without a password prompt (key or agent).
