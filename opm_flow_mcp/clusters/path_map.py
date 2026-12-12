@@ -28,7 +28,7 @@ def _below(path: str, prefix: str, ignore_case: bool) -> str | None:
     if b == "/":
         return path[1:] if a.startswith("/") else None
     if a.startswith(b + "/"):
-        return path[len(prefix) + 1:]
+        return path[len(prefix) + 1 :]
     return None
 
 
@@ -55,7 +55,9 @@ class PathMap:
     def to_remote(self, path: str) -> str | None:
         """The cluster path for a local path, or None if no mapping covers it."""
         p = normalize(path)
-        for m in sorted(self.mappings, key=lambda m: len(_strip(m.local)), reverse=True):
+        for m in sorted(
+            self.mappings, key=lambda m: len(_strip(m.local)), reverse=True
+        ):
             local = _strip(m.local)
             rest = _below(p, local, ignore_case=_is_windows(local))
             if rest is not None:
@@ -65,10 +67,14 @@ class PathMap:
 
     def to_local(self, path: str) -> str | None:
         """The local path for a cluster path, or None if no mapping covers it."""
-        for m in sorted(self.mappings, key=lambda m: len(_strip(m.remote)), reverse=True):
+        for m in sorted(
+            self.mappings, key=lambda m: len(_strip(m.remote)), reverse=True
+        ):
             rest = _below(path, _strip(m.remote), ignore_case=False)
             if rest is not None:
                 local = m.local.rstrip("/\\")
-                sep = "\\" if "\\" in m.local or re.match(r"^[A-Za-z]:$", local) else "/"
+                sep = (
+                    "\\" if "\\" in m.local or re.match(r"^[A-Za-z]:$", local) else "/"
+                )
                 return local if rest == "" else local + sep + rest.replace("/", sep)
         return None

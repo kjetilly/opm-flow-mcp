@@ -42,7 +42,10 @@ from ...server_config import OUTPUT_READERS
 from ...settings import DEFAULT_OPM_PYTHON
 
 # What each reader needs, for messages and for the instructions when it is missing.
-PACKAGES = {"opm": "the opm Python package (opm.io.ecl)", "resdata": "the resdata Python package"}
+PACKAGES = {
+    "opm": "the opm Python package (opm.io.ecl)",
+    "resdata": "the resdata Python package",
+}
 
 
 class OpmReader:
@@ -91,7 +94,7 @@ def _import_opm() -> Any:
                 f"wheel also needs `brew install cjson fmt`), or build them (-DOPM_ENABLE_PYTHON=ON "
                 f"-DPython3_EXECUTABLE=<this python>, `ninja opmcommon_python`) and set "
                 f"OPM_PYTHON_PATH (searched: {paths}; error from there: {first}). Or set "
-                f"\"output_reader\": \"resdata\" in the configuration file and install resdata."
+                f'"output_reader": "resdata" in the configuration file and install resdata.'
             ) from exc
     return ecl
 
@@ -109,13 +112,17 @@ class ResdataReader:
         except ImportError as exc:
             raise ToolError(
                 f"Could not import resdata: {exc}. Install it into this server's Python "
-                f"({sys.executable}) with `pip install resdata`, or set \"output_reader\": \"opm\" "
-                f"in the configuration file and install opm.") from exc
+                f'({sys.executable}) with `pip install resdata`, or set "output_reader": "opm" '
+                f"in the configuration file and install opm."
+            ) from exc
         self.ResdataFile = ResdataFile
         self.Summary = Summary
         # Block and completion vectors come under two names, BPR:1,2,3 and BPR:<global index>;
         # opm lists only the first.
-        self.indexed_types = {SummaryVarType.RD_SMSPEC_BLOCK_VAR, SummaryVarType.RD_SMSPEC_COMPLETION_VAR}
+        self.indexed_types = {
+            SummaryVarType.RD_SMSPEC_BLOCK_VAR,
+            SummaryVarType.RD_SMSPEC_COMPLETION_VAR,
+        }
 
     def open_file(self, path: Path) -> _ResdataFile:
         return _ResdataFile(self.ResdataFile(str(path)))
@@ -158,7 +165,9 @@ class _ResdataRestart:
     def __init__(self, file: Any) -> None:
         self._file = file
         seen: dict[str, int] = {}
-        blocks: list[dict[str, tuple[int, Any, int]]] = []  # name -> (occurrence, type, size)
+        blocks: list[
+            dict[str, tuple[int, Any, int]]
+        ] = []  # name -> (occurrence, type, size)
         for name, size, kind in file.headers:
             if name == "SEQNUM":
                 blocks.append({})
@@ -170,7 +179,10 @@ class _ResdataRestart:
         self.report_steps = steps
 
     def arrays(self, step: int) -> list[tuple[str, Any, int]]:
-        return [(name, kind, size) for name, (_, kind, size) in self._steps.get(step, {}).items()]
+        return [
+            (name, kind, size)
+            for name, (_, kind, size) in self._steps.get(step, {}).items()
+        ]
 
     def __contains__(self, key: tuple[str, int]) -> bool:
         name, step = key
@@ -187,15 +199,22 @@ class _ResdataRestart:
 class _ResdataSummary:
     def __init__(self, summary: Any, indexed_types: set[Any]) -> None:
         self._summary = summary
-        keys = [k for k in summary.keys()
-                if not (summary.var_type(k) in indexed_types and "," not in k.rsplit(":", 1)[-1])]
+        keys = [
+            k
+            for k in summary.keys()
+            if not (
+                summary.var_type(k) in indexed_types and "," not in k.rsplit(":", 1)[-1]
+            )
+        ]
         if "TIME" not in keys and "TIME" in summary:
             keys.append("TIME")
         self._keys = keys
         self.start_date = summary.start_time
 
     def keys(self, pattern: str | None = None) -> list[str]:
-        return [k for k in self._keys if pattern is None or fnmatch.fnmatchcase(k, pattern)]
+        return [
+            k for k in self._keys if pattern is None or fnmatch.fnmatchcase(k, pattern)
+        ]
 
     def __contains__(self, key: str) -> bool:
         return key in self._summary
@@ -222,9 +241,11 @@ def load(name: str) -> OpmReader | ResdataReader:
     """The reader called name, importing its package on first use. Raises ToolError when the
     package cannot be imported (again on every call, so each tool reports it in full)."""
     if name not in READERS:
-        raise ToolError(f"No output reader {name!r}: the output tools are switched off "
-                        f"(\"output_reader\" is {name!r} in the configuration file; "
-                        f"use \"opm\" or \"resdata\" to switch them on).")
+        raise ToolError(
+            f"No output reader {name!r}: the output tools are switched off "
+            f'("output_reader" is {name!r} in the configuration file; '
+            f'use "opm" or "resdata" to switch them on).'
+        )
     with _lock:
         if name not in _loaded:
             _loaded[name] = READERS[name]()

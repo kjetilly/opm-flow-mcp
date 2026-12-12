@@ -36,7 +36,15 @@ from mcp_types import CallToolResult, Request, RequestParams, Result
 import subprocess
 
 from opm_flow_mcp.clusters import (
-    Cluster, ClusterConfig, ConfigError, JobError, JobSpec, LsfSubmitter, PathMap, PathMapping, SlurmSubmitter,
+    Cluster,
+    ClusterConfig,
+    ConfigError,
+    JobError,
+    JobSpec,
+    LsfSubmitter,
+    PathMap,
+    PathMapping,
+    SlurmSubmitter,
 )
 from opm_flow_mcp.clusters.lsf.lsf_submitter import RE_BSUB_JOB
 from opm_flow_mcp.runners import CommandError, LocalRunner, SshRunner, run_json
@@ -55,14 +63,23 @@ FLOW = ROOT.parent / "build" / "opm-simulators" / "bin" / "flow"
 
 
 def test_path_mapping() -> None:
-    paths = PathMap([PathMapping("H:", "/reservoir"), PathMapping("H:\\scratch", "/scratch/me"),
-                     PathMapping("/Users/me/cases", "/home/me/cases")])
+    paths = PathMap(
+        [
+            PathMapping("H:", "/reservoir"),
+            PathMapping("H:\\scratch", "/scratch/me"),
+            PathMapping("/Users/me/cases", "/home/me/cases"),
+        ]
+    )
     to_remote = paths.to_remote
     assert to_remote(r"H:\models\A\CASE.DATA") == "/reservoir/models/A/CASE.DATA"
-    assert to_remote("h:/models/CASE.DATA") == "/reservoir/models/CASE.DATA"  # drive letters ignore case
+    assert (
+        to_remote("h:/models/CASE.DATA") == "/reservoir/models/CASE.DATA"
+    )  # drive letters ignore case
     assert to_remote(r"H:\scratch\run1") == "/scratch/me/run1"  # longest prefix wins
     assert to_remote("H:") == "/reservoir"
-    assert to_remote(r"H:\scratchy\x") == "/reservoir/scratchy/x"  # prefix must end at a separator
+    assert (
+        to_remote(r"H:\scratchy\x") == "/reservoir/scratchy/x"
+    )  # prefix must end at a separator
     assert to_remote("/Users/me/cases/a/B.DATA") == "/home/me/cases/a/B.DATA"
     assert to_remote("/users/me/cases/a") is None  # POSIX prefixes are case-sensitive
     assert to_remote(r"C:\other\x") is None
@@ -75,39 +92,107 @@ def test_path_mapping() -> None:
 
 def test_remote_path_translation_errors() -> None:
     config = ClusterConfig.from_dict(
-        {"scheduler": "slurm", "hostname": "cluster", "queues": [{"name": "q", "cores_per_node": 4}],
-         "path_map": [{"local": "H:", "remote": "/reservoir"}]}, "test")
+        {
+            "scheduler": "slurm",
+            "hostname": "cluster",
+            "queues": [{"name": "q", "cores_per_node": 4}],
+            "path_map": [{"local": "H:", "remote": "/reservoir"}],
+        },
+        "test",
+    )
     cluster = Cluster(config)
-    assert isinstance(cluster.runner, SshRunner) and isinstance(cluster.runner._run, LocalRunner)
+    assert isinstance(cluster.runner, SshRunner) and isinstance(
+        cluster.runner._run, LocalRunner
+    )
     # Remote commands run in a bash login shell, where the scheduler commands are on PATH.
-    assert cluster.runner.wrap(["bqueues", "-json"])[-2:] == ["cluster", "bash -lc 'bqueues -json'"]
-    assert cluster.runner.wrap(["squeue", "--me", "a b"])[-1] == "bash -lc " + shlex.quote("squeue --me 'a b'")
-    multi = cluster.runner.wrap(["python3", "-c", "import sys\nprint(sys.argv)", "x!"])[-1]
+    assert cluster.runner.wrap(["bqueues", "-json"])[-2:] == [
+        "cluster",
+        "bash -lc 'bqueues -json'",
+    ]
+    assert cluster.runner.wrap(["squeue", "--me", "a b"])[
+        -1
+    ] == "bash -lc " + shlex.quote("squeue --me 'a b'")
+    multi = cluster.runner.wrap(["python3", "-c", "import sys\nprint(sys.argv)", "x!"])[
+        -1
+    ]
     # Newlines and '!' (which csh cannot quote) are spelled out readably, never encoded.
     assert "\n" not in multi and "!" not in multi
-    assert multi == "bash -lc " + shlex.quote(r"python3 -c $'import sys\nprint(sys.argv)' $'x\x21'")
+    assert multi == "bash -lc " + shlex.quote(
+        r"python3 -c $'import sys\nprint(sys.argv)' $'x\x21'"
+    )
     assert "base64" not in multi and "eval" not in multi
     cluster.runner.login_shell = False
-    assert cluster.runner.wrap(["squeue", "--me", "a b"])[-2:] == ["cluster", "squeue --me 'a b'"]
+    assert cluster.runner.wrap(["squeue", "--me", "a b"])[-2:] == [
+        "cluster",
+        "squeue --me 'a b'",
+    ]
     cluster.runner.login_shell = True
     assert cluster.to_remote(r"H:\a\B.DATA", "deck file") == "/reservoir/a/B.DATA"
-    assert cluster.to_remote("/already/on/server.DATA", "deck file") == "/already/on/server.DATA"
+    assert (
+        cluster.to_remote("/already/on/server.DATA", "deck file")
+        == "/already/on/server.DATA"
+    )
     with pytest.raises(JobError, match="not below any 'local' prefix"):
         cluster.to_remote(r"C:\a\B.DATA", "deck file")
 
 
-@pytest.mark.parametrize("data, message", [
-    ([], "top level must be a JSON object"),
-    ({"scheduler": "pbs", "queues": [{"name": "q", "cores_per_node": 1}]}, "'scheduler' must be one of"),
-    ({"scheduler": "lsf", "queues": []}, "'queues' must be a non-empty list"),
-    ({"scheduler": "lsf", "queues": [{"name": "q"}]}, "cores_per_node must be a positive integer"),
-    ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}, {"name": "q", "cores_per_node": 2}]},
-     "used twice"),
-    ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}], "default_queue": "x"}, "default_queue"),
-    ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}], "hostnme": "x"}, "unknown key"),
-    ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}], "enforce_ssh_user": "yes"}, "'enforce_ssh_user' must be true or false"),
-    ({"scheduler": "lsf", "queues": [{"name": "q", "cores_per_node": 2}], "path_map": [{"local": "H:"}]}, "path_map"),
-])
+@pytest.mark.parametrize(
+    "data, message",
+    [
+        ([], "top level must be a JSON object"),
+        (
+            {"scheduler": "pbs", "queues": [{"name": "q", "cores_per_node": 1}]},
+            "'scheduler' must be one of",
+        ),
+        ({"scheduler": "lsf", "queues": []}, "'queues' must be a non-empty list"),
+        (
+            {"scheduler": "lsf", "queues": [{"name": "q"}]},
+            "cores_per_node must be a positive integer",
+        ),
+        (
+            {
+                "scheduler": "lsf",
+                "queues": [
+                    {"name": "q", "cores_per_node": 2},
+                    {"name": "q", "cores_per_node": 2},
+                ],
+            },
+            "used twice",
+        ),
+        (
+            {
+                "scheduler": "lsf",
+                "queues": [{"name": "q", "cores_per_node": 2}],
+                "default_queue": "x",
+            },
+            "default_queue",
+        ),
+        (
+            {
+                "scheduler": "lsf",
+                "queues": [{"name": "q", "cores_per_node": 2}],
+                "hostnme": "x",
+            },
+            "unknown key",
+        ),
+        (
+            {
+                "scheduler": "lsf",
+                "queues": [{"name": "q", "cores_per_node": 2}],
+                "enforce_ssh_user": "yes",
+            },
+            "'enforce_ssh_user' must be true or false",
+        ),
+        (
+            {
+                "scheduler": "lsf",
+                "queues": [{"name": "q", "cores_per_node": 2}],
+                "path_map": [{"local": "H:"}],
+            },
+            "path_map",
+        ),
+    ],
+)
 def test_config_validation(data, message) -> None:
     with pytest.raises(ConfigError, match=message):
         ClusterConfig.from_dict(data, "test")
@@ -128,25 +213,55 @@ def test_config_file_errors(tmp_path: Path) -> None:
 def test_server_config() -> None:
     queues = [{"name": "q", "cores_per_node": 4}]
     default = ServerConfig()
-    assert default.local.enabled and default.cluster is None and "NO CLUSTER IS CONFIGURED" in default.describe_mode()
-    both = ServerConfig.from_dict({"local": {"flow_binary": "/opt/flow"},
-                                   "cluster": {"scheduler": "slurm", "hostname": "hpc", "queues": queues}}, "t")
-    assert both.local.enabled and both.local.flow_binary == "/opt/flow" and both.cluster.hostname == "hpc"
-    assert "SLURM on host hpc" in both.describe_mode() and "also available" in both.describe_mode()
-    only_cluster = ServerConfig.from_dict({"local": {"enabled": False},
-                                           "cluster": {"scheduler": "lsf", "queues": queues}}, "t")
+    assert (
+        default.local.enabled
+        and default.cluster is None
+        and "NO CLUSTER IS CONFIGURED" in default.describe_mode()
+    )
+    both = ServerConfig.from_dict(
+        {
+            "local": {"flow_binary": "/opt/flow"},
+            "cluster": {"scheduler": "slurm", "hostname": "hpc", "queues": queues},
+        },
+        "t",
+    )
+    assert (
+        both.local.enabled
+        and both.local.flow_binary == "/opt/flow"
+        and both.cluster.hostname == "hpc"
+    )
+    assert (
+        "SLURM on host hpc" in both.describe_mode()
+        and "also available" in both.describe_mode()
+    )
+    only_cluster = ServerConfig.from_dict(
+        {
+            "local": {"enabled": False},
+            "cluster": {"scheduler": "lsf", "queues": queues},
+        },
+        "t",
+    )
     assert "DISABLED" in only_cluster.describe_mode()
     assert default.output_reader == both.output_reader == "opm"
     for reader in ("none", "opm", "resdata"):
-        assert ServerConfig.from_dict({"output_reader": reader}, "t").output_reader == reader
+        assert (
+            ServerConfig.from_dict({"output_reader": reader}, "t").output_reader
+            == reader
+        )
     for data, message in [
-        ({"output_reader": "resdat"}, "'output_reader' must be one of 'none', 'opm', 'resdata'"),
+        (
+            {"output_reader": "resdat"},
+            "'output_reader' must be one of 'none', 'opm', 'resdata'",
+        ),
         ({"output_reader": None}, "'output_reader' must be one of"),
         ({"local": {"enabled": False}}, "could not run anything"),
         ({"local": {"enabled": "no"}}, "must be true or false"),
         ({"local": {"flow": "x"}}, "unknown key"),
-        ({"scheduler": "slurm", "queues": queues}, "belong inside a \"cluster\" object"),
-        ({"cluster": {"scheduler": "slurm", "queues": []}}, "section 'cluster'.*non-empty list"),
+        ({"scheduler": "slurm", "queues": queues}, 'belong inside a "cluster" object'),
+        (
+            {"cluster": {"scheduler": "slurm", "queues": []}},
+            "section 'cluster'.*non-empty list",
+        ),
     ]:
         with pytest.raises(ConfigError, match=message):
             ServerConfig.from_dict(data, "t")
@@ -161,9 +276,24 @@ Recognized options:
 """
     options = FlowOptions.parse(text)
     assert options == [
-        {"option": "--help", "type": None, "short": "-h", "description": "Print this help message and exit"},
-        {"option": "--accelerator-mode", "type": "STRING", "default": "none", "description": "Choose a linear solver."},
-        {"option": "--ds-max", "type": "SCALAR", "default": "0.2", "description": "Maximum absolute change."},
+        {
+            "option": "--help",
+            "type": None,
+            "short": "-h",
+            "description": "Print this help message and exit",
+        },
+        {
+            "option": "--accelerator-mode",
+            "type": "STRING",
+            "default": "none",
+            "description": "Choose a linear solver.",
+        },
+        {
+            "option": "--ds-max",
+            "type": "SCALAR",
+            "default": "0.2",
+            "description": "Maximum absolute change.",
+        },
     ]
 
 
@@ -180,55 +310,137 @@ class CannedRunner:
         rc, out, err = self.answers[(cmd[0], "--json" in cmd)]
         result = subprocess.CompletedProcess(cmd, rc, out, err)
         if check and rc != 0:
-            raise CommandError.from_result(f"Could not {what}: {cmd[0]!r} exited with return code {rc}.", result)
+            raise CommandError.from_result(
+                f"Could not {what}: {cmd[0]!r} exited with return code {rc}.", result
+            )
         return result
 
 
 def test_slurm_json_and_fallback() -> None:
     """SLURM's JSON in both its old (scalars) and new (flag lists, wrapped numbers) shapes, sacct for
     jobs that left squeue, and the delimited fallback for installations without the JSON plugin."""
-    squeue = {"jobs": [
-        {"job_id": 11, "job_state": ["RUNNING"], "state_reason": "None", "nodes": "n1",
-         "exit_code": {"status": ["SUCCESS"], "return_code": {"set": True, "infinite": False, "number": 0}}},
-        {"job_id": 12, "job_state": "PENDING", "state_reason": "Resources", "exit_code": 0},
-        {"job_id": 13, "job_state": ["FAILED"], "state_reason": "NonZeroExitCode",
-         "exit_code": {"status": ["ERROR"], "return_code": {"set": True, "infinite": False, "number": 2}}},
-        {"job_id": 99, "job_state": ["RUNNING"]},  # somebody else's job id: not asked for
-    ]}
-    sacct = {"jobs": [{"job_id": 14, "state": {"current": ["TIMEOUT"], "reason": "TimeLimit"},
-                       "exit_code": {"status": ["SIGNALED"], "return_code": {"set": True, "number": 0}}}]}
-    runner = CannedRunner({("squeue", True): (0, json.dumps(squeue), ""), ("sacct", True): (0, json.dumps(sacct), "")})
+    squeue = {
+        "jobs": [
+            {
+                "job_id": 11,
+                "job_state": ["RUNNING"],
+                "state_reason": "None",
+                "nodes": "n1",
+                "exit_code": {
+                    "status": ["SUCCESS"],
+                    "return_code": {"set": True, "infinite": False, "number": 0},
+                },
+            },
+            {
+                "job_id": 12,
+                "job_state": "PENDING",
+                "state_reason": "Resources",
+                "exit_code": 0,
+            },
+            {
+                "job_id": 13,
+                "job_state": ["FAILED"],
+                "state_reason": "NonZeroExitCode",
+                "exit_code": {
+                    "status": ["ERROR"],
+                    "return_code": {"set": True, "infinite": False, "number": 2},
+                },
+            },
+            {
+                "job_id": 99,
+                "job_state": ["RUNNING"],
+            },  # somebody else's job id: not asked for
+        ]
+    }
+    sacct = {
+        "jobs": [
+            {
+                "job_id": 14,
+                "state": {"current": ["TIMEOUT"], "reason": "TimeLimit"},
+                "exit_code": {
+                    "status": ["SIGNALED"],
+                    "return_code": {"set": True, "number": 0},
+                },
+            }
+        ]
+    }
+    runner = CannedRunner(
+        {
+            ("squeue", True): (0, json.dumps(squeue), ""),
+            ("sacct", True): (0, json.dumps(sacct), ""),
+        }
+    )
     st = SlurmSubmitter(runner).status(["11", "12", "13", "14", "15"])
-    assert {k: v["state"] for k, v in st.items()} == {"11": "running", "12": "pending", "13": "failed", "14": "failed"}
-    assert st["13"]["exit_code"] == 2 and st["12"]["reason"] == "Resources" and st["11"]["source"] == "squeue --json"
-    assert st["14"]["scheduler_state"] == "TIMEOUT" and st["14"]["source"] == "sacct --json"
+    assert {k: v["state"] for k, v in st.items()} == {
+        "11": "running",
+        "12": "pending",
+        "13": "failed",
+        "14": "failed",
+    }
+    assert (
+        st["13"]["exit_code"] == 2
+        and st["12"]["reason"] == "Resources"
+        and st["11"]["source"] == "squeue --json"
+    )
+    assert (
+        st["14"]["scheduler_state"] == "TIMEOUT"
+        and st["14"]["source"] == "sacct --json"
+    )
 
-    no_json = "squeue: fatal: serializer_required: could not find plugin for application/json"
-    runner = CannedRunner({
-        ("squeue", True): (1, "", no_json), ("squeue", False): (0, "21|RUNNING|None|q|name|0:05|2|n1\n", ""),
-        ("sacct", False): (0, "22|CANCELLED by 1000|0:15\n", ""),
-    })
+    no_json = (
+        "squeue: fatal: serializer_required: could not find plugin for application/json"
+    )
+    runner = CannedRunner(
+        {
+            ("squeue", True): (1, "", no_json),
+            ("squeue", False): (0, "21|RUNNING|None|q|name|0:05|2|n1\n", ""),
+            ("sacct", False): (0, "22|CANCELLED by 1000|0:15\n", ""),
+        }
+    )
     slurm = SlurmSubmitter(runner)
     st = slurm.status(["21", "22"])
     assert st["21"]["state"] == "running" and "no JSON" in st["21"]["source"]
-    assert st["22"]["state"] == "cancelled" and st["22"]["scheduler_state"] == "CANCELLED by 1000"
+    assert (
+        st["22"]["state"] == "cancelled"
+        and st["22"]["scheduler_state"] == "CANCELLED by 1000"
+    )
     runner.calls.clear()
     slurm.status(["21"])
-    assert all("--json" not in c for c in runner.calls)  # remembered: JSON is not asked for again
+    assert all(
+        "--json" not in c for c in runner.calls
+    )  # remembered: JSON is not asked for again
 
     # A failure that has nothing to do with JSON support is reported, with both error messages.
-    runner = CannedRunner({("squeue", True): (1, "", "squeue: error: Unable to contact slurm controller"),
-                           ("squeue", False): (1, "", "squeue: error: Unable to contact slurm controller")})
-    with pytest.raises(CommandError, match="The JSON form of the command failed as well") as err:
+    runner = CannedRunner(
+        {
+            ("squeue", True): (
+                1,
+                "",
+                "squeue: error: Unable to contact slurm controller",
+            ),
+            ("squeue", False): (
+                1,
+                "",
+                "squeue: error: Unable to contact slurm controller",
+            ),
+        }
+    )
+    with pytest.raises(
+        CommandError, match="The JSON form of the command failed as well"
+    ) as err:
         SlurmSubmitter(runner).status(["1"])
     assert "Unable to contact slurm controller" in err.value.stderr
 
 
-def test_lsf_job_id_from_bsub_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lsf_job_id_from_bsub_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The id comes from bsub's "Job <id>"; if bsub words it differently, from a lookup by job name."""
     monkeypatch.setenv("PATH", f"{ROOT / 'fake_lsf'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_LSF_DIR", str(tmp_path / "state"))
-    config = ClusterConfig.from_dict({"scheduler": "lsf", "queues": [{"name": "normal", "cores_per_node": 2}]}, "t")
+    config = ClusterConfig.from_dict(
+        {"scheduler": "lsf", "queues": [{"name": "normal", "cores_per_node": 2}]}, "t"
+    )
     local = LocalRunner()
     calls: list[str] = []
 
@@ -239,17 +451,32 @@ def test_lsf_job_id_from_bsub_output(tmp_path: Path, monkeypatch: pytest.MonkeyP
     lsf = LsfSubmitter(runner)
 
     def spec(name: str) -> JobSpec:
-        return JobSpec(name=name, queue=config.queues[0], cores=1, script="true\n",
-                       script_file=str(tmp_path / f"{name}.sh"), log_file=str(tmp_path / f"{name}.log"))
+        return JobSpec(
+            name=name,
+            queue=config.queues[0],
+            cores=1,
+            script="true\n",
+            script_file=str(tmp_path / f"{name}.sh"),
+            log_file=str(tmp_path / f"{name}.log"),
+        )
 
     first = lsf(spec("job-a"))
     assert first.isdigit() and calls == ["bsub"]  # no lookup needed
-    assert RE_BSUB_JOB.search("Job <3616> is submitted to default queue <normal>.").group(1) == "3616"
+    assert (
+        RE_BSUB_JOB.search("Job <3616> is submitted to default queue <normal>.").group(
+            1
+        )
+        == "3616"
+    )
 
     calls.clear()
     monkeypatch.setenv("FAKE_LSF_BSUB_MESSAGE", "Your request was queued.")
     second = lsf(spec("job-b"))
-    assert int(second) == int(first) + 1 and calls[0] == "bsub" and set(calls[1:]) == {"bjobs"}
+    assert (
+        int(second) == int(first) + 1
+        and calls[0] == "bsub"
+        and set(calls[1:]) == {"bjobs"}
+    )
 
 
 def test_scheduler_cancel_answers() -> None:
@@ -259,38 +486,74 @@ def test_scheduler_cancel_answers() -> None:
     ok = SlurmSubmitter(CannedRunner({("scancel", False): (0, "", "")})).cancel(jobs)
     assert all(a["requested"] for a in ok.values())
     done = "scancel: error: Kill job error on job id 12: Job/step already completing or completed\n"
-    answers = SlurmSubmitter(CannedRunner({("scancel", False): (1, "", done)})).cancel(jobs)
+    answers = SlurmSubmitter(CannedRunner({("scancel", False): (1, "", done)})).cancel(
+        jobs
+    )
     assert answers["11"]["requested"] is True and answers["12"]["requested"] is False
     assert "already completing or completed" in answers["12"]["message"]
     down = "scancel: error: Unable to contact slurm controller (connect failure)\n"
-    with pytest.raises(CommandError, match="Could not cancel the job with scancel") as err:
+    with pytest.raises(
+        CommandError, match="Could not cancel the job with scancel"
+    ) as err:
         SlurmSubmitter(CannedRunner({("scancel", False): (1, "", down)})).cancel(jobs)
     assert "Unable to contact slurm controller" in err.value.stderr
 
     out = "Job <11> is being terminated\n"
-    answers = LsfSubmitter(CannedRunner({("bkill", False): (255, out, "Job <12>: Job has already finished\n")})).cancel(jobs)
-    assert answers["11"] == {"requested": True, "message": "Job <11> is being terminated"}
-    assert answers["12"] == {"requested": False, "message": "Job <12>: Job has already finished"}
+    answers = LsfSubmitter(
+        CannedRunner(
+            {("bkill", False): (255, out, "Job <12>: Job has already finished\n")}
+        )
+    ).cancel(jobs)
+    assert answers["11"] == {
+        "requested": True,
+        "message": "Job <11> is being terminated",
+    }
+    assert answers["12"] == {
+        "requested": False,
+        "message": "Job <12>: Job has already finished",
+    }
     with pytest.raises(CommandError, match="Could not cancel the job with bkill"):
-        LsfSubmitter(CannedRunner({("bkill", False): (255, "", "LSF is down. Please wait ...\n")})).cancel(jobs)
+        LsfSubmitter(
+            CannedRunner(
+                {("bkill", False): (255, "", "LSF is down. Please wait ...\n")}
+            )
+        ).cancel(jobs)
 
 
 def test_runner_errors_keep_full_output() -> None:
     runner = LocalRunner()
     with pytest.raises(CommandError) as err:
-        runner([sys.executable, "-c", "import sys; print('out text'); print('err text', file=sys.stderr); sys.exit(3)"],
-               what="run the failing test command")
+        runner(
+            [
+                sys.executable,
+                "-c",
+                "import sys; print('out text'); print('err text', file=sys.stderr); sys.exit(3)",
+            ],
+            what="run the failing test command",
+        )
     exc = err.value
     assert exc.returncode == 3 and "out text" in exc.stdout and "err text" in exc.stderr
-    assert "Could not run the failing test command" in str(exc) and "err text" in str(exc) and "out text" in str(exc)
+    assert (
+        "Could not run the failing test command" in str(exc)
+        and "err text" in str(exc)
+        and "out text" in str(exc)
+    )
     with pytest.raises(CommandError, match="was not found on this machine"):
         runner(["no-such-executable-xyz"])
     with pytest.raises(CommandError, match="did not finish within"):
         runner([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.3)
     with pytest.raises(CommandError, match="not valid JSON"):
-        run_json(runner, [sys.executable, "-c", "print('plain text')"], what="read the test output")
+        run_json(
+            runner,
+            [sys.executable, "-c", "print('plain text')"],
+            what="read the test output",
+        )
     # ssh failures are explained as such (an unresolvable host makes ssh exit with 255)
-    ssh = SshRunner(runner, "no-such-host.invalid", ssh_options=["-o", "BatchMode=yes", "-o", "ConnectTimeout=3"])
+    ssh = SshRunner(
+        runner,
+        "no-such-host.invalid",
+        ssh_options=["-o", "BatchMode=yes", "-o", "ConnectTimeout=3"],
+    )
     with pytest.raises(CommandError, match="comes from ssh itself") as err:
         ssh(["true"])
     assert err.value.stderr.strip() != ""
@@ -301,19 +564,34 @@ def test_runner_errors_keep_full_output() -> None:
 # ---------------------------------------------------------------------------
 
 
-def server_params(tmp: Path, config: dict | None, env: dict[str, str] | None = None,
-                  local: dict | None = None) -> StdioServerParameters:
+def server_params(
+    tmp: Path,
+    config: dict | None,
+    env: dict[str, str] | None = None,
+    local: dict | None = None,
+) -> StdioServerParameters:
     """`config` is the "cluster" section of the configuration file, `local` its "local" section."""
-    server_env = {"OPM_MCP_LOG_FILE": str(tmp / "logs" / "server.log"), "PATH": os.environ["PATH"],
-                  "HOME": os.environ.get("HOME", ""), **(env or {})}
+    server_env = {
+        "OPM_MCP_LOG_FILE": str(tmp / "logs" / "server.log"),
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ.get("HOME", ""),
+        **(env or {}),
+    }
     if "SSH_AUTH_SOCK" in os.environ:
         server_env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
     if config is not None or local is not None:
         sections = {"cluster": config, "local": local}
         path = tmp / "config.json"
-        path.write_text(json.dumps({k: v for k, v in sections.items() if v is not None}, indent=2))
+        path.write_text(
+            json.dumps({k: v for k, v in sections.items() if v is not None}, indent=2)
+        )
         server_env["OPM_MCP_CONFIG"] = str(path)
-    return StdioServerParameters(command=sys.executable, args=["-m", "opm_flow_mcp"], cwd=str(ROOT), env=server_env)
+    return StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "opm_flow_mcp"],
+        cwd=str(ROOT),
+        env=server_env,
+    )
 
 
 async def call(client: Client, name: str, **arguments):
@@ -338,11 +616,19 @@ def lsf_setup(tmp: Path) -> tuple[dict, dict[str, str]]:
         "queues": [
             {"name": "normal", "cores_per_node": 4, "description": "default"},
             {"name": "short", "cores_per_node": 2, "max_wall_time_minutes": 30},
-            {"name": "ghost", "cores_per_node": 2, "description": "configured but unknown to (fake) LSF"},
+            {
+                "name": "ghost",
+                "cores_per_node": 2,
+                "description": "configured but unknown to (fake) LSF",
+            },
         ],
     }
-    env = {"PATH": f"{ROOT / 'fake_lsf'}{os.pathsep}{os.environ['PATH']}", "FAKE_LSF_DIR": str(tmp / "lsf_state"),
-           "FAKE_LSF_QUEUES": "normal:4,short:2,other:16", "FAKE_LSF_PEND_SECONDS": "1"}
+    env = {
+        "PATH": f"{ROOT / 'fake_lsf'}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_LSF_DIR": str(tmp / "lsf_state"),
+        "FAKE_LSF_QUEUES": "normal:4,short:2,other:16",
+        "FAKE_LSF_PEND_SECONDS": "1",
+    }
     return config, env
 
 
@@ -350,90 +636,246 @@ async def lsf_scenario(tmp: Path) -> None:
     config, env = lsf_setup(tmp)
     async with Client(server_params(tmp, config, env)) as client:
         q = await call(client, "list_queues")
-        print("queues        :", [(x["name"], x["cores_per_node"]) for x in q["queues"]])
-        assert q["scheduler"] == "lsf" and q["hostname"] is None and q["default_queue"] == "normal"
+        print(
+            "queues        :", [(x["name"], x["cores_per_node"]) for x in q["queues"]]
+        )
+        assert (
+            q["scheduler"] == "lsf"
+            and q["hostname"] is None
+            and q["default_queue"] == "normal"
+        )
         by_name = {x["name"]: x for x in q["queues"]}
-        assert by_name["normal"]["cores_per_node"] == 4 and by_name["normal"]["scheduler_info"]["MAX"] == "4"
-        assert "warning" in by_name["ghost"] and q["unconfigured_scheduler_queues"] == ["other"]
+        assert (
+            by_name["normal"]["cores_per_node"] == 4
+            and by_name["normal"]["scheduler_info"]["MAX"] == "4"
+        )
+        assert "warning" in by_name["ghost"] and q["unconfigured_scheduler_queues"] == [
+            "other"
+        ]
 
         # --- single job ---
         out = tmp / "single"
-        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(out),
-                         extra_args=["--enable-tuning=true"])
+        job = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            output_dir=str(out),
+            extra_args=["--enable-tuning=true"],
+        )
         job_id = job["job_id"]
         print("submitted     :", job_id, job["command"])
-        assert job_id.isdigit() and job["queue"] == "normal" and job["cores"] == 1 and job["nodes"] == 1
-        assert job["flow_args"] == ["--enable-tuning=true"] and job["output_dir"] == str(out)
+        assert (
+            job_id.isdigit()
+            and job["queue"] == "normal"
+            and job["cores"] == 1
+            and job["nodes"] == 1
+        )
+        assert job["flow_args"] == ["--enable-tuning=true"] and job[
+            "output_dir"
+        ] == str(out)
         st = await call(client, "job_status", job_id=job_id)
         print("status        :", st["state"], st["status"]["scheduler_state"])
-        assert st["found"] and st["state"] in ("pending", "running") and st["cores"] == 1
-        st = await call(client, "job_status", job_id=job_id, timeout_seconds=0.5, poll_interval_seconds=0.2)
+        assert (
+            st["found"] and st["state"] in ("pending", "running") and st["cores"] == 1
+        )
+        st = await call(
+            client,
+            "job_status",
+            job_id=job_id,
+            timeout_seconds=0.5,
+            poll_interval_seconds=0.2,
+        )
         assert st["timed_out"] is True and not st["finished"]
-        st = await call(client, "job_status", job_id=job_id, timeout_seconds=120, poll_interval_seconds=0.5)
-        print("final status  :", st["state"], "exit code", st["status"]["exit_code"], "after", st["waited_seconds"], "s")
-        assert st["state"] == "completed" and st["finished"] and st["status"]["exit_code"] == 0
-        assert st["status"]["scheduler_state"] == "DONE" and st["status"]["source"] == "bjobs -json"
+        st = await call(
+            client,
+            "job_status",
+            job_id=job_id,
+            timeout_seconds=120,
+            poll_interval_seconds=0.5,
+        )
+        print(
+            "final status  :",
+            st["state"],
+            "exit code",
+            st["status"]["exit_code"],
+            "after",
+            st["waited_seconds"],
+            "s",
+        )
+        assert (
+            st["state"] == "completed"
+            and st["finished"]
+            and st["status"]["exit_code"] == 0
+        )
+        assert (
+            st["status"]["scheduler_state"] == "DONE"
+            and st["status"]["source"] == "bjobs -json"
+        )
 
         files = await call(client, "list_job_output_files", job_id=job_id)
         names = {f["name"] for f in files["files"]}
         print("output files  :", sorted(names))
-        assert {"SPE1CASE1.UNRST", "SPE1CASE1.EGRID", "SPE1CASE1.job.log", "SPE1CASE1.job_status.json"} <= names
-        assert all(f["size_bytes"] >= 0 and f["path"].startswith(str(out)) for f in files["files"])
+        assert {
+            "SPE1CASE1.UNRST",
+            "SPE1CASE1.EGRID",
+            "SPE1CASE1.job.log",
+            "SPE1CASE1.job_status.json",
+        } <= names
+        assert all(
+            f["size_bytes"] >= 0 and f["path"].startswith(str(out))
+            for f in files["files"]
+        )
         # The local output tools work directly on a job's output directory.
         inv = await call(client, "output_inventory", case_path=str(out))
         assert inv["grid"]["dims"] == [10, 10, 3]
 
         # --- unknown job id: the jobs that are still active are returned instead ---
-        slow = await call(client, "submit_job", deck_path=str(SPE1), cores=1, queue="short", wall_time_minutes=10)
+        slow = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            queue="short",
+            wall_time_minutes=10,
+        )
         unknown = await call(client, "job_status", job_id="424242")
-        print("unknown id    :", unknown["explanation"][:60], [j["job_id"] for j in unknown["active_jobs"]])
-        assert unknown["found"] is False and [j["job_id"] for j in unknown["active_jobs"]] == [slow["job_id"]]
+        print(
+            "unknown id    :",
+            unknown["explanation"][:60],
+            [j["job_id"] for j in unknown["active_jobs"]],
+        )
+        assert unknown["found"] is False and [
+            j["job_id"] for j in unknown["active_jobs"]
+        ] == [slow["job_id"]]
         assert job_id in unknown["known_job_ids"]
-        assert slow["output_dir"].startswith(str(tmp / "work"))  # default output dir under work_dir
+        assert slow["output_dir"].startswith(
+            str(tmp / "work")
+        )  # default output dir under work_dir
 
         # --- request errors, each with an explanation ---
-        text = await call_error(client, "submit_job", deck_path=str(SPE1), cores=3, queue="short")
+        text = await call_error(
+            client, "submit_job", deck_path=str(SPE1), cores=3, queue="short"
+        )
         assert "3 cores requested" in text and "short (2 cores/node)" in text
-        text = await call_error(client, "submit_job", deck_path=str(SPE1), cores=1, queue="nope")
+        text = await call_error(
+            client, "submit_job", deck_path=str(SPE1), cores=1, queue="nope"
+        )
         assert "Unknown queue 'nope'" in text and "normal" in text
-        text = await call_error(client, "submit_job", deck_path=str(SPE1_DIR / "NO_SUCH.DATA"), cores=1)
+        text = await call_error(
+            client, "submit_job", deck_path=str(SPE1_DIR / "NO_SUCH.DATA"), cores=1
+        )
         assert "Deck file not found" in text
-        text = await call_error(client, "submit_job", deck_path=str(SPE1), cores=1, queue="short",
-                                wall_time_minutes=31)
+        text = await call_error(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            queue="short",
+            wall_time_minutes=31,
+        )
         assert "exceeds the limit of queue 'short'" in text
         text = await call_error(client, "list_job_output_files", job_id="424242")
         assert "Unknown job_id" in text
         # The scheduler rejects the job: its complete message comes back, with the command.
-        text = await call_error(client, "submit_job", deck_path=str(SPE1), cores=1, queue="ghost")
+        text = await call_error(
+            client, "submit_job", deck_path=str(SPE1), cores=1, queue="ghost"
+        )
         print("bsub rejection:", text.splitlines()[0])
-        assert "Could not submit the job with bsub" in text and "return code: 255" in text
-        assert "ghost: No such queue. Job not submitted." in text and "command: bsub -q ghost" in text
+        assert (
+            "Could not submit the job with bsub" in text and "return code: 255" in text
+        )
+        assert (
+            "ghost: No such queue. Job not submitted." in text
+            and "command: bsub -q ghost" in text
+        )
 
         # --- a job that fails: state, exit code and the log are reported ---
         wrong = tmp / "SPE1CASE1_WRONG.DATA"
         wrong.write_text(SPE1.read_text().replace("\nEQLDIMS\n", "\nEQLDIMSWRONG\n", 1))
-        bad = await call(client, "submit_job", deck_path=str(wrong), cores=1, output_dir=str(tmp / "bad"))
-        st = await call(client, "job_status", job_id=bad["job_id"], timeout_seconds=120, poll_interval_seconds=0.5)
-        print("failed job    :", st["state"], st["status"]["exit_code"], st["status"]["reason"])
+        bad = await call(
+            client,
+            "submit_job",
+            deck_path=str(wrong),
+            cores=1,
+            output_dir=str(tmp / "bad"),
+        )
+        st = await call(
+            client,
+            "job_status",
+            job_id=bad["job_id"],
+            timeout_seconds=120,
+            poll_interval_seconds=0.5,
+        )
+        print(
+            "failed job    :",
+            st["state"],
+            st["status"]["exit_code"],
+            st["status"]["reason"],
+        )
         assert st["state"] == "failed" and st["status"]["exit_code"] not in (0, None)
         assert st["status"]["scheduler_state"] == "EXIT"
-        assert "EQLDIMSWRONG" in st["status"].get("log", st["status"].get("log_tail", ""))
+        assert "EQLDIMSWRONG" in st["status"].get(
+            "log", st["status"].get("log_tail", "")
+        )
 
         # --- ensemble: two good members, one missing deck ---
-        ens = await call(client, "submit_ensemble", cores=1, output_dir=str(tmp / "ens"),
-                         deck_paths=[str(SPE1), str(SPE1_DIR / "SPE1CASE2.DATA"), str(SPE1_DIR / "NO_SUCH.DATA")])
-        print("ensemble      :", ens["ensemble_id"], ens["job_ids"], "failed:", ens["num_failed"])
-        assert ens["num_members"] == 3 and ens["num_submitted"] == 2 and ens["num_failed"] == 1
-        assert ens["failures"][0]["index"] == 2 and "Deck file not found" in ens["failures"][0]["error"]
-        assert [j["output_dir"] for j in ens["jobs"]] == [str(tmp / "ens" / "SPE1CASE1"), str(tmp / "ens" / "SPE1CASE2")]
-        st = await call(client, "job_status", job_id=ens["ensemble_id"], timeout_seconds=180,
-                        poll_interval_seconds=0.5)
+        ens = await call(
+            client,
+            "submit_ensemble",
+            cores=1,
+            output_dir=str(tmp / "ens"),
+            deck_paths=[
+                str(SPE1),
+                str(SPE1_DIR / "SPE1CASE2.DATA"),
+                str(SPE1_DIR / "NO_SUCH.DATA"),
+            ],
+        )
+        print(
+            "ensemble      :",
+            ens["ensemble_id"],
+            ens["job_ids"],
+            "failed:",
+            ens["num_failed"],
+        )
+        assert (
+            ens["num_members"] == 3
+            and ens["num_submitted"] == 2
+            and ens["num_failed"] == 1
+        )
+        assert (
+            ens["failures"][0]["index"] == 2
+            and "Deck file not found" in ens["failures"][0]["error"]
+        )
+        assert [j["output_dir"] for j in ens["jobs"]] == [
+            str(tmp / "ens" / "SPE1CASE1"),
+            str(tmp / "ens" / "SPE1CASE2"),
+        ]
+        st = await call(
+            client,
+            "job_status",
+            job_id=ens["ensemble_id"],
+            timeout_seconds=180,
+            poll_interval_seconds=0.5,
+        )
         print("ensemble done :", st["state"], st["state_counts"])
-        assert st["finished"] and st["state"] == "completed" and st["state_counts"] == {"completed": 2}
+        assert (
+            st["finished"]
+            and st["state"] == "completed"
+            and st["state_counts"] == {"completed": 2}
+        )
         files = await call(client, "list_job_output_files", job_id=ens["job_ids"][1])
         assert "SPE1CASE2.UNRST" in {f["name"] for f in files["files"]}
-        text = await call_error(client, "submit_ensemble", cores=1, deck_paths=[str(SPE1_DIR / "NO_SUCH.DATA")])
-        assert "None of the 1 ensemble members could be submitted" in text and "Deck file not found" in text
+        text = await call_error(
+            client,
+            "submit_ensemble",
+            cores=1,
+            deck_paths=[str(SPE1_DIR / "NO_SUCH.DATA")],
+        )
+        assert (
+            "None of the 1 ensemble members could be submitted" in text
+            and "Deck file not found" in text
+        )
 
         # --- flow options, locally and for the "cluster" (the same binary here) ---
         opts = await call(client, "flow_options")
@@ -441,23 +883,46 @@ async def lsf_scenario(tmp: Path) -> None:
         names = {o["option"] for o in opts["options"]}
         assert {"--output-dir", "--threads-per-process", "--enable-tuning"} <= names
         opts = await call(client, "flow_options", where="cluster", pattern="tolerance")
-        print("flow options  :", opts["num_options"], "of", opts["num_options_total"], "match 'tolerance'")
+        print(
+            "flow options  :",
+            opts["num_options"],
+            "of",
+            opts["num_options_total"],
+            "match 'tolerance'",
+        )
         assert 0 < opts["num_options"] < opts["num_options_total"]
         assert all("default" in o for o in opts["options"])
 
-        await call(client, "job_status", job_id=slow["job_id"], timeout_seconds=120, poll_interval_seconds=0.5)
+        await call(
+            client,
+            "job_status",
+            job_id=slow["job_id"],
+            timeout_seconds=120,
+            poll_interval_seconds=0.5,
+        )
 
         # --- the scheduler has forgotten a job: the job's own status file still tells how it ended ---
-        gone = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "gone"))
+        gone = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            output_dir=str(tmp / "gone"),
+        )
         status_file = Path(gone["status_file"])
         for _ in range(600):
-            if status_file.is_file() and json.loads(status_file.read_text())["state"] == "finished":
+            if (
+                status_file.is_file()
+                and json.loads(status_file.read_text())["state"] == "finished"
+            ):
                 break
             await asyncio.sleep(0.2)
         (tmp / "lsf_state" / f"job_{gone['job_id']}.json").unlink()
         st = await call(client, "job_status", job_id=gone["job_id"])
         print("forgotten job :", st["state"], "-", st["status"]["explanation"])
-        assert st["state"] == "completed" and st["status"]["source"] == "job status file"
+        assert (
+            st["state"] == "completed" and st["status"]["source"] == "job status file"
+        )
         assert st["status"]["exit_code"] == 0
 
     # The registry survives a server restart; finished jobs are answered from it.
@@ -512,7 +977,9 @@ class TasksClient(ClientExtension):
     async def resolve(self, created: TaskCreated, ctx: ClaimContext) -> CallToolResult:
         self.seen.append(created.status)
         while True:
-            state = await ctx.session.send_request(GetTask(params=TaskIdParams(task_id=created.task_id)), TaskState)
+            state = await ctx.session.send_request(
+                GetTask(params=TaskIdParams(task_id=created.task_id)), TaskState
+            )
             self.seen.append(state.status)
             if state.status in ("completed", "failed", "cancelled"):
                 assert state.status == "completed", state
@@ -520,7 +987,9 @@ class TasksClient(ClientExtension):
             await asyncio.sleep(0.3)
 
     def claims(self):
-        return [ResultClaim(result_type="task", model=TaskCreated, resolve=self.resolve)]
+        return [
+            ResultClaim(result_type="task", model=TaskCreated, resolve=self.resolve)
+        ]
 
 
 async def tasks_scenario(tmp: Path) -> None:
@@ -528,21 +997,51 @@ async def tasks_scenario(tmp: Path) -> None:
     tasks = TasksClient()
     async with Client(server_params(tmp, config, env), extensions=[tasks]) as client:
         assert client.protocol_version == "2026-07-28"
-        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "t"))
+        job = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            output_dir=str(tmp / "t"),
+        )
         # Not a waiting call: answered directly, no task.
         st = await call(client, "job_status", job_id=job["job_id"])
         assert st["found"] and tasks.seen == []
         # A waiting call comes back as a task, which the client polls to completion.
-        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=120, poll_interval_seconds=0.3)
+        st = await call(
+            client,
+            "job_status",
+            job_id=job["job_id"],
+            timeout_seconds=120,
+            poll_interval_seconds=0.3,
+        )
         print("task statuses :", tasks.seen)
         assert st["state"] == "completed" and st["finished"]
-        assert tasks.seen[0] == "working" and tasks.seen[-1] == "completed" and "working" in tasks.seen[1:]
+        assert (
+            tasks.seen[0] == "working"
+            and tasks.seen[-1] == "completed"
+            and "working" in tasks.seen[1:]
+        )
         with pytest.raises(MCPError, match="Task not found"):
-            await client.session.send_request(GetTask(params=TaskIdParams(task_id="nope")), TaskState)
+            await client.session.send_request(
+                GetTask(params=TaskIdParams(task_id="nope")), TaskState
+            )
     # A client that does not declare the extension gets the ordinary blocking call.
     async with Client(server_params(tmp, config, env)) as client:
-        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "t2"))
-        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=120, poll_interval_seconds=0.3)
+        job = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            output_dir=str(tmp / "t2"),
+        )
+        st = await call(
+            client,
+            "job_status",
+            job_id=job["job_id"],
+            timeout_seconds=120,
+            poll_interval_seconds=0.3,
+        )
         assert st["state"] == "completed"
 
 
@@ -555,7 +1054,10 @@ async def scheduler_down_scenario(tmp: Path) -> None:
     config, _ = lsf_setup(tmp)
     async with Client(server_params(tmp, config, {"PATH": "/usr/bin:/bin"})) as client:
         q = await call(client, "list_queues")
-        assert "scheduler_query_error" in q and "bqueues" in q["scheduler_query_error"]["explanation"]
+        assert (
+            "scheduler_query_error" in q
+            and "bqueues" in q["scheduler_query_error"]["explanation"]
+        )
         assert [x["name"] for x in q["queues"]] == ["normal", "short", "ghost"]
         text = await call_error(client, "submit_job", deck_path=str(SPE1), cores=1)
         print("no bsub       :", text.splitlines()[0])
@@ -570,7 +1072,9 @@ async def scheduler_down_scenario(tmp: Path) -> None:
         assert "configuration file is broken" in client.instructions
         text = await call_error(client, "run_deck", deck_path=str(SPE1))
         assert "ConfigError" in text and "'queues' must be a non-empty list" in text
-        assert (await call(client, "validate_deck", deck_path=str(SPE1)))["valid"] is True
+        assert (await call(client, "validate_deck", deck_path=str(SPE1)))[
+            "valid"
+        ] is True
 
 
 def test_scheduler_unavailable(tmp_path: Path) -> None:
@@ -579,22 +1083,37 @@ def test_scheduler_unavailable(tmp_path: Path) -> None:
 
 async def local_scenario(tmp: Path) -> None:
     """No configuration file: jobs are plain background processes on this machine."""
-    async with Client(server_params(tmp, None, {"OPM_MCP_WORKDIR": str(tmp / "work")})) as client:
+    async with Client(
+        server_params(tmp, None, {"OPM_MCP_WORKDIR": str(tmp / "work")})
+    ) as client:
         # The server says so up front, in its instructions and in list_queues.
         assert "NO CLUSTER IS CONFIGURED" in client.instructions
         q = await call(client, "list_queues")
-        assert q["scheduler"] == "local" and q["queues"][0]["cores_per_node"] == os.cpu_count()
+        assert (
+            q["scheduler"] == "local"
+            and q["queues"][0]["cores_per_node"] == os.cpu_count()
+        )
         assert q["cluster_configured"] is False and q["local_runs_enabled"] is True
         assert "NO CLUSTER IS CONFIGURED" in q["mode"]
         job = await call(client, "submit_job", deck_path=str(SPE1), cores=1)
         assert job["note"].startswith("No cluster is configured")
-        assert job["job_id"].startswith("local-") and job["output_dir"].startswith(str(tmp / "work"))
-        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=120, poll_interval_seconds=0.5)
+        assert job["job_id"].startswith("local-") and job["output_dir"].startswith(
+            str(tmp / "work")
+        )
+        st = await call(
+            client,
+            "job_status",
+            job_id=job["job_id"],
+            timeout_seconds=120,
+            poll_interval_seconds=0.5,
+        )
         print("local job     :", job["job_id"], st["state"])
         assert st["state"] == "completed" and st["status"]["exit_code"] == 0
         files = await call(client, "list_job_output_files", job_id=job["job_id"])
         assert "SPE1CASE1.UNRST" in {f["name"] for f in files["files"]}
-        text = await call_error(client, "submit_job", deck_path=str(SPE1), cores=(os.cpu_count() or 1) + 1)
+        text = await call_error(
+            client, "submit_job", deck_path=str(SPE1), cores=(os.cpu_count() or 1) + 1
+        )
         assert "cores requested" in text
 
 
@@ -605,33 +1124,62 @@ def test_local_submitter(tmp_path: Path) -> None:
 async def local_disabled_scenario(tmp: Path) -> None:
     """local.enabled = false: only cluster runs. run_deck is not offered at all."""
     config, env = lsf_setup(tmp)
-    async with Client(server_params(tmp, config, env, local={"enabled": False})) as client:
+    async with Client(
+        server_params(tmp, config, env, local={"enabled": False})
+    ) as client:
         names = {t.name for t in (await client.list_tools()).tools}
         assert "run_deck" not in names and "cancel_run" not in names
         assert {"submit_job", "job_status", "cancel_job", "validate_deck"} <= names
-        assert "DISABLED" in client.instructions and "LSF on this machine" in client.instructions
+        assert (
+            "DISABLED" in client.instructions
+            and "LSF on this machine" in client.instructions
+        )
         q = await call(client, "list_queues")
         assert q["local_runs_enabled"] is False and q["cluster_configured"] is True
-        opts = await call(client, "flow_options", pattern="threads")  # defaults to the cluster's flow
+        opts = await call(
+            client, "flow_options", pattern="threads"
+        )  # defaults to the cluster's flow
         assert opts["where"] == "cluster"
         text = await call_error(client, "flow_options", where="local")
         assert "disabled in the configuration" in text
-        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "o"))
-        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=120, poll_interval_seconds=0.5)
+        job = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            output_dir=str(tmp / "o"),
+        )
+        st = await call(
+            client,
+            "job_status",
+            job_id=job["job_id"],
+            timeout_seconds=120,
+            poll_interval_seconds=0.5,
+        )
         assert st["state"] == "completed"
 
     # local.flow_binary is the flow used for local runs.
     other = tmp / "other"
     other.mkdir()
-    async with Client(server_params(other, None, local={"flow_binary": str(tmp / "no" / "flow")})) as client:
+    async with Client(
+        server_params(other, None, local={"flow_binary": str(tmp / "no" / "flow")})
+    ) as client:
         assert "run_deck" in {t.name for t in (await client.list_tools()).tools}
         text = await call_error(client, "run_deck", deck_path=str(SPE1))
         assert str(tmp / "no" / "flow") in text
     working = tmp / "working"
     working.mkdir()
-    async with Client(server_params(working, None, local={"flow_binary": str(FLOW)})) as client:
-        r = await call(client, "run_deck", deck_path=str(SPE1), output_dir=str(working / "run"), wait=True,
-                       extra_args=["--enable-dry-run=true"])
+    async with Client(
+        server_params(working, None, local={"flow_binary": str(FLOW)})
+    ) as client:
+        r = await call(
+            client,
+            "run_deck",
+            deck_path=str(SPE1),
+            output_dir=str(working / "run"),
+            wait=True,
+            extra_args=["--enable-dry-run=true"],
+        )
         assert r["return_code"] == 0 and r["command"][0] == str(FLOW)
 
 
@@ -648,8 +1196,10 @@ def fake_flow(directory: Path) -> Path:
     """A stand-in for flow that does not end by itself: it writes its process id to the output
     directory and sleeps. A cancel has to stop it, not only the job script around it."""
     flow = directory / "fake_flow"
-    flow.write_text('#!/bin/sh\nfor a; do case $a in --output-dir=*) out=${a#--output-dir=};; esac; done\n'
-                    'echo $$ > "$out/fake_flow.pid"\nexec sleep 300\n')
+    flow.write_text(
+        "#!/bin/sh\nfor a; do case $a in --output-dir=*) out=${a#--output-dir=};; esac; done\n"
+        'echo $$ > "$out/fake_flow.pid"\nexec sleep 300\n'
+    )
     flow.chmod(0o755)
     return flow
 
@@ -678,48 +1228,97 @@ async def assert_stopped(pid: int) -> None:
 async def cancel_local_scenario(tmp: Path) -> None:
     """No cluster: cancel_run for run_deck, cancel_job for local jobs and an ensemble."""
     flow = fake_flow(tmp)
-    async with Client(server_params(tmp, None, {"OPM_MCP_WORKDIR": str(tmp / "work")},
-                                    local={"flow_binary": str(flow)})) as client:
+    async with Client(
+        server_params(
+            tmp,
+            None,
+            {"OPM_MCP_WORKDIR": str(tmp / "work")},
+            local={"flow_binary": str(flow)},
+        )
+    ) as client:
         # --- run_deck ---
-        r = await call(client, "run_deck", deck_path=str(SPE1), output_dir=str(tmp / "run"))
+        r = await call(
+            client, "run_deck", deck_path=str(SPE1), output_dir=str(tmp / "run")
+        )
         pid = await flow_pid(tmp / "run")
         c = await call(client, "cancel_run", run_id=r["run_id"])
         print("cancel_run    :", c["status"]["state"], c["return_code"], c["note"])
-        assert c["cancelled"] is True and c["process_state"] == "exited" and c["status"]["state"] == "cancelled"
+        assert (
+            c["cancelled"] is True
+            and c["process_state"] == "exited"
+            and c["status"]["state"] == "cancelled"
+        )
         await assert_stopped(pid)
         s = await call(client, "simulation_status", run_id=r["run_id"])
         assert s["state"] == "cancelled" and s["process"]["cancelled"] is True
         again = await call(client, "cancel_run", run_id=r["run_id"])
-        assert again["cancelled"] is True and again["note"].startswith("Nothing to cancel")
+        assert again["cancelled"] is True and again["note"].startswith(
+            "Nothing to cancel"
+        )
         text = await call_error(client, "cancel_run", run_id="nope")
         assert "Unknown run_id 'nope'" in text and r["run_id"] in text
 
         # --- a local job ---
-        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "job"))
+        job = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            output_dir=str(tmp / "job"),
+        )
         pid = await flow_pid(tmp / "job")
-        assert (await call(client, "job_status", job_id=job["job_id"]))["state"] == "running"
+        assert (await call(client, "job_status", job_id=job["job_id"]))[
+            "state"
+        ] == "running"
         c = await call(client, "cancel_job", job_id=job["job_id"])
         print("cancel_job    :", c)
         assert c["cancel_requested"] is True and c["state_before"] == "running"
-        assert c["state"] == "cancelled" and c["finished"] is True and c["note"] == "Cancelled."
+        assert (
+            c["state"] == "cancelled"
+            and c["finished"] is True
+            and c["note"] == "Cancelled."
+        )
         await assert_stopped(pid)
         st = await call(client, "job_status", job_id=job["job_id"])
-        assert st["state"] == "cancelled" and "Cancelled with cancel_job" in st["status"]["explanation"]
+        assert (
+            st["state"] == "cancelled"
+            and "Cancelled with cancel_job" in st["status"]["explanation"]
+        )
         assert st["cancel_requested_at"]
         again = await call(client, "cancel_job", job_id=job["job_id"])
-        assert again["cancel_requested"] is False and "already ended (cancelled)" in again["message"]
+        assert (
+            again["cancel_requested"] is False
+            and "already ended (cancelled)" in again["message"]
+        )
 
         # --- an ensemble ---
-        ens = await call(client, "submit_ensemble", deck_paths=[str(SPE1), str(SPE1_DIR / "SPE1CASE2.DATA")],
-                         cores=1, output_dir=str(tmp / "ens"))
+        ens = await call(
+            client,
+            "submit_ensemble",
+            deck_paths=[str(SPE1), str(SPE1_DIR / "SPE1CASE2.DATA")],
+            cores=1,
+            output_dir=str(tmp / "ens"),
+        )
         pids = [await flow_pid(j["output_dir"]) for j in ens["jobs"]]
         c = await call(client, "cancel_job", job_id=ens["ensemble_id"])
-        print("cancel ens.   :", c["num_cancel_requested"], "of", c["num_jobs"], [j["state"] for j in c["jobs"]])
-        assert c["num_jobs"] == c["num_cancel_requested"] == 2 and all(j["state"] == "cancelled" for j in c["jobs"])
+        print(
+            "cancel ens.   :",
+            c["num_cancel_requested"],
+            "of",
+            c["num_jobs"],
+            [j["state"] for j in c["jobs"]],
+        )
+        assert c["num_jobs"] == c["num_cancel_requested"] == 2 and all(
+            j["state"] == "cancelled" for j in c["jobs"]
+        )
         for pid in pids:
             await assert_stopped(pid)
         st = await call(client, "job_status", job_id=ens["ensemble_id"])
-        assert st["state"] == "cancelled" and st["finished"] and st["state_counts"] == {"cancelled": 2}
+        assert (
+            st["state"] == "cancelled"
+            and st["finished"]
+            and st["state_counts"] == {"cancelled": 2}
+        )
 
         text = await call_error(client, "cancel_job", job_id="424242")
         assert "Unknown job or ensemble id '424242'" in text
@@ -733,23 +1332,52 @@ async def cancel_lsf_scenario(tmp: Path) -> None:
     """LSF (the fake one): cancel_job uses bkill on running and pending jobs."""
     config, env = lsf_setup(tmp)
     config["flow_binary"] = str(fake_flow(tmp))
-    async with Client(server_params(tmp, config, {**env, "FAKE_LSF_PEND_SECONDS": "0"})) as client:
-        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(tmp / "running"))
+    async with Client(
+        server_params(tmp, config, {**env, "FAKE_LSF_PEND_SECONDS": "0"})
+    ) as client:
+        job = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            output_dir=str(tmp / "running"),
+        )
         pid = await flow_pid(tmp / "running")
         c = await call(client, "cancel_job", job_id=job["job_id"])
         print("bkill running :", c["message"], "->", c["state"])
-        assert c["cancel_requested"] is True and c["message"] == f"Job <{job['job_id']}> is being terminated"
-        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=30, poll_interval_seconds=0.2)
+        assert (
+            c["cancel_requested"] is True
+            and c["message"] == f"Job <{job['job_id']}> is being terminated"
+        )
+        st = await call(
+            client,
+            "job_status",
+            job_id=job["job_id"],
+            timeout_seconds=30,
+            poll_interval_seconds=0.2,
+        )
         assert st["state"] == "cancelled" and st["status"]["scheduler_state"] == "EXIT"
-        assert st["status"]["scheduler_reported_state"] == "failed"  # LSF itself calls it EXIT
+        assert (
+            st["status"]["scheduler_reported_state"] == "failed"
+        )  # LSF itself calls it EXIT
         await assert_stopped(pid)
         again = await call(client, "cancel_job", job_id=job["job_id"])
-        assert again["cancel_requested"] is False and "already ended" in again["message"]
+        assert (
+            again["cancel_requested"] is False and "already ended" in again["message"]
+        )
 
     pending = tmp / "pending"
     pending.mkdir()
-    async with Client(server_params(pending, config, {**env, "FAKE_LSF_PEND_SECONDS": "60"})) as client:
-        job = await call(client, "submit_job", deck_path=str(SPE1), cores=1, output_dir=str(pending / "out"))
+    async with Client(
+        server_params(pending, config, {**env, "FAKE_LSF_PEND_SECONDS": "60"})
+    ) as client:
+        job = await call(
+            client,
+            "submit_job",
+            deck_path=str(SPE1),
+            cores=1,
+            output_dir=str(pending / "out"),
+        )
         c = await call(client, "cancel_job", job_id=job["job_id"])
         print("bkill pending :", c["state_before"], "->", c["state"])
         assert c["state_before"] == "pending" and c["cancel_requested"] is True
@@ -766,18 +1394,26 @@ def test_cancel_lsf(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def slurm_scenario(tmp: Path, host: str, deck: str, queue: str, cores: int) -> None:
+async def slurm_scenario(
+    tmp: Path, host: str, deck: str, queue: str, cores: int
+) -> None:
     config = {
         "hostname": host,
         "scheduler": "slurm",
         "flow_binary": os.environ.get("OPM_MCP_TEST_SLURM_FLOW", "flow"),
-        "work_dir": os.environ.get("OPM_MCP_TEST_SLURM_WORKDIR", "/tmp/opm_flow_mcp_test"),
+        "work_dir": os.environ.get(
+            "OPM_MCP_TEST_SLURM_WORKDIR", "/tmp/opm_flow_mcp_test"
+        ),
         "queues": [{"name": queue, "cores_per_node": cores}],
     }
     async with Client(server_params(tmp, config)) as client:
         q = await call(client, "list_queues")
         print("queues        :", json.dumps(q["queues"], indent=1))
-        assert q["scheduler"] == "slurm" and q["hostname"] == host and "scheduler_query_error" not in q
+        assert (
+            q["scheduler"] == "slurm"
+            and q["hostname"] == host
+            and "scheduler_query_error" not in q
+        )
         assert q["queues"][0]["scheduler_info"], q
 
         opts = await call(client, "flow_options", where="cluster", pattern="output-dir")
@@ -786,31 +1422,54 @@ async def slurm_scenario(tmp: Path, host: str, deck: str, queue: str, cores: int
         job = await call(client, "submit_job", deck_path=deck, cores=min(2, cores))
         job_id = job["job_id"]
         print("submitted     :", job_id, "->", job["output_dir"])
-        assert job_id.isdigit() and job["command"][:3] == ["mpirun", "-np", str(min(2, cores))]
+        assert job_id.isdigit() and job["command"][:3] == [
+            "mpirun",
+            "-np",
+            str(min(2, cores)),
+        ]
         st = await call(client, "job_status", job_id=job_id)
         print("status        :", st["state"], st["status"])
         assert st["state"] in ("pending", "running", "completed")
-        st = await call(client, "job_status", job_id=job_id, timeout_seconds=300, poll_interval_seconds=2)
+        st = await call(
+            client,
+            "job_status",
+            job_id=job_id,
+            timeout_seconds=300,
+            poll_interval_seconds=2,
+        )
         print("final status  :", st["state"], st["status"])
         assert st["state"] == "completed" and st["status"]["exit_code"] == 0
         files = await call(client, "list_job_output_files", job_id=job_id)
         names = {f["name"] for f in files["files"]}
         print("output files  :", sorted(names))
         stem = Path(deck).stem
-        assert {f"{stem}.UNRST", f"{stem}.job.log"} <= names and files["hostname"] == host
+        assert {f"{stem}.UNRST", f"{stem}.job.log"} <= names and files[
+            "hostname"
+        ] == host
 
         unknown = await call(client, "job_status", job_id="999999999")
         assert unknown["found"] is False and unknown["active_jobs"] == []
 
-        text = await call_error(client, "submit_job", deck_path=deck + ".missing", cores=1)
+        text = await call_error(
+            client, "submit_job", deck_path=deck + ".missing", cores=1
+        )
         assert "Deck file not found" in text and host in text
         text = await call_error(client, "submit_job", deck_path=deck, cores=cores + 1)
         assert "cores requested" in text
 
         ens = await call(client, "submit_ensemble", deck_paths=[deck, deck], cores=1)
         print("ensemble      :", ens["ensemble_id"], ens["job_ids"])
-        assert ens["num_submitted"] == 2 and ens["jobs"][0]["output_dir"] != ens["jobs"][1]["output_dir"]
-        st = await call(client, "job_status", job_id=ens["ensemble_id"], timeout_seconds=300, poll_interval_seconds=2)
+        assert (
+            ens["num_submitted"] == 2
+            and ens["jobs"][0]["output_dir"] != ens["jobs"][1]["output_dir"]
+        )
+        st = await call(
+            client,
+            "job_status",
+            job_id=ens["ensemble_id"],
+            timeout_seconds=300,
+            poll_interval_seconds=2,
+        )
         print("ensemble done :", st["state"], st["state_counts"])
         assert st["state"] == "completed", st
 
@@ -818,7 +1477,13 @@ async def slurm_scenario(tmp: Path, host: str, deck: str, queue: str, cores: int
         c = await call(client, "cancel_job", job_id=job["job_id"])
         print("scancel       :", c)
         assert c["cancel_requested"] is True, c
-        st = await call(client, "job_status", job_id=job["job_id"], timeout_seconds=120, poll_interval_seconds=2)
+        st = await call(
+            client,
+            "job_status",
+            job_id=job["job_id"],
+            timeout_seconds=120,
+            poll_interval_seconds=2,
+        )
         assert st["state"] == "cancelled", st
 
     # A partition the scheduler does not have: sbatch's own message must come back.
@@ -828,15 +1493,29 @@ async def slurm_scenario(tmp: Path, host: str, deck: str, queue: str, cores: int
     async with Client(server_params(bad, config)) as client:
         text = await call_error(client, "submit_job", deck_path=deck, cores=1)
         print("sbatch reject :", text)
-        assert "Could not submit the job with sbatch" in text and "no_such_partition" in text
+        assert (
+            "Could not submit the job with sbatch" in text
+            and "no_such_partition" in text
+        )
 
 
-@pytest.mark.skipif(not os.environ.get("OPM_MCP_TEST_SLURM_HOST"), reason="set OPM_MCP_TEST_SLURM_HOST to run")
+@pytest.mark.skipif(
+    not os.environ.get("OPM_MCP_TEST_SLURM_HOST"),
+    reason="set OPM_MCP_TEST_SLURM_HOST to run",
+)
 def test_slurm_end_to_end(tmp_path: Path) -> None:
-    asyncio.run(slurm_scenario(
-        tmp_path, os.environ["OPM_MCP_TEST_SLURM_HOST"],
-        os.environ.get("OPM_MCP_TEST_SLURM_DECK", "/home/OPM/opm-data-master/spe1/SPE1CASE1.DATA"),
-        os.environ.get("OPM_MCP_TEST_SLURM_QUEUE", "opm"), int(os.environ.get("OPM_MCP_TEST_SLURM_CORES", "8"))))
+    asyncio.run(
+        slurm_scenario(
+            tmp_path,
+            os.environ["OPM_MCP_TEST_SLURM_HOST"],
+            os.environ.get(
+                "OPM_MCP_TEST_SLURM_DECK",
+                "/home/OPM/opm-data-master/spe1/SPE1CASE1.DATA",
+            ),
+            os.environ.get("OPM_MCP_TEST_SLURM_QUEUE", "opm"),
+            int(os.environ.get("OPM_MCP_TEST_SLURM_CORES", "8")),
+        )
+    )
 
 
 def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
@@ -847,26 +1526,41 @@ def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
     PATH in that HOME's .bash_profile."""
     home = tmp_path / "home"
     home.mkdir()
-    python_dir = Path(sys.executable).parent  # the fake LSF needs this Python, not the system's
+    python_dir = Path(
+        sys.executable
+    ).parent  # the fake LSF needs this Python, not the system's
     (home / ".bash_profile").write_text(
         f'export PATH="{ROOT / "fake_lsf"}:{python_dir}:$PATH"\n'
         f'export FAKE_LSF_DIR="{tmp_path / "lsf_state"}"\n'
         'export FAKE_LSF_QUEUES="normal:4,short:2"\n'
-        'echo "Welcome to the cluster"\n')  # a banner on stdout must not break the JSON parsing
+        'echo "Welcome to the cluster"\n'
+    )  # a banner on stdout must not break the JSON parsing
     ssh = tmp_path / "fake_ssh"
-    ssh.write_text('#!/bin/sh\n# usage: fake_ssh [options] host "command line"\n'
-                   'for last; do :; done\n'
-                   f'HOME="{home}" PATH="{python_dir}:/usr/bin:/bin" exec sh -c "$last"\n')
+    ssh.write_text(
+        '#!/bin/sh\n# usage: fake_ssh [options] host "command line"\n'
+        "for last; do :; done\n"
+        f'HOME="{home}" PATH="{python_dir}:/usr/bin:/bin" exec sh -c "$last"\n'
+    )
     ssh.chmod(0o755)
-    data = {"scheduler": "lsf", "hostname": "computecluster", "ssh_command": str(ssh), "ssh_options": [],
-            "queues": [{"name": "normal", "cores_per_node": 4}, {"name": "short", "cores_per_node": 2}]}
+    data = {
+        "scheduler": "lsf",
+        "hostname": "computecluster",
+        "ssh_command": str(ssh),
+        "ssh_options": [],
+        "queues": [
+            {"name": "normal", "cores_per_node": 4},
+            {"name": "short", "cores_per_node": 2},
+        ],
+    }
 
     cluster = Cluster(ClusterConfig.from_dict(data, "test"))
     assert cluster.runner.wrap(["bqueues"])[-1] == "bash -lc bqueues"
     queues = cluster.list_queues()
     assert "scheduler_query_error" not in queues, queues
     assert {q["name"] for q in queues["queues"]} == {"normal", "short"}
-    assert all(q["scheduler_info"] for q in queues["queues"]), queues  # the live bqueues answer
+    assert all(q["scheduler_info"] for q in queues["queues"]), (
+        queues
+    )  # the live bqueues answer
     # Files on the host are reached through the same login shell (multi-line python -c ... script).
     assert cluster.files.stat(str(home / ".bash_profile"))["exists"] is True
 
@@ -885,18 +1579,34 @@ def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
     assert (PLUGIN_ROOT / "opm_flow_mcp").is_dir()
     ssh_config = tmp_path / "ssh_config"
     ssh_config.write_text("Host computecluster\n    HostName login.example.org\n")
-    data = {"scheduler": "slurm", "hostname": "computecluster", "queues": [{"name": "q", "cores_per_node": 4}]}
+    data = {
+        "scheduler": "slurm",
+        "hostname": "computecluster",
+        "queues": [{"name": "q", "cores_per_node": 4}],
+    }
 
-    cluster = Cluster(ClusterConfig.from_dict({**data, "ssh_config": f" {ssh_config} "}, "test"))
+    cluster = Cluster(
+        ClusterConfig.from_dict({**data, "ssh_config": f" {ssh_config} "}, "test")
+    )
     assert cluster.config.ssh_config == str(ssh_config)
     assert cluster.runner.wrap(["squeue"]) == [
-        "ssh", "-F", str(ssh_config), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "computecluster",
-        "bash -lc squeue"]
+        "ssh",
+        "-F",
+        str(ssh_config),
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        "computecluster",
+        "bash -lc squeue",
+    ]
     cluster.runner.login_shell = False
     assert cluster.runner.wrap(["squeue"])[:3] == ["ssh", "-F", str(ssh_config)]
     assert str(ssh_config) in cluster.runner.hint(255)
     # Without ssh_config there is no -F, and ssh reads ~/.ssh/config as usual.
-    assert "-F" not in Cluster(ClusterConfig.from_dict(data, "test")).runner.wrap(["squeue"])
+    assert "-F" not in Cluster(ClusterConfig.from_dict(data, "test")).runner.wrap(
+        ["squeue"]
+    )
 
     # A relative path (here the README of the checkout) is taken relative to the plugin root.
     relative = ClusterConfig.from_dict({**data, "ssh_config": "README.md"}, "test")
@@ -904,19 +1614,27 @@ def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="relative to the plugin root"):
         ClusterConfig.from_dict({**data, "ssh_config": "no_such_ssh_config"}, "test")
     with pytest.raises(ConfigError, match="there is no file"):
-        ClusterConfig.from_dict({**data, "ssh_config": str(tmp_path / "missing")}, "test")
+        ClusterConfig.from_dict(
+            {**data, "ssh_config": str(tmp_path / "missing")}, "test"
+        )
     for bad in ("", "  ", 7, ["-F", "x"]):
         with pytest.raises(ConfigError, match="'ssh_config' must be the path"):
             ClusterConfig.from_dict({**data, "ssh_config": bad}, "test")
     # It belongs to the cluster section of the server's configuration file.
-    server = ServerConfig.from_dict({"cluster": {**data, "ssh_config": str(ssh_config)}}, "test")
+    server = ServerConfig.from_dict(
+        {"cluster": {**data, "ssh_config": str(ssh_config)}}, "test"
+    )
     assert server.cluster.ssh_config == str(ssh_config)
 
 
 def test_enforce_ssh_user_logs_in_as_this_user(monkeypatch) -> None:
     """cluster.enforce_ssh_user (default false) runs ssh as `ssh <user>@<hostname>`, the user
     being getpass.getuser(); a hostname that already has a user is used as it is."""
-    data = {"scheduler": "slurm", "hostname": "computecluster", "queues": [{"name": "q", "cores_per_node": 4}]}
+    data = {
+        "scheduler": "slurm",
+        "hostname": "computecluster",
+        "queues": [{"name": "q", "cores_per_node": 4}],
+    }
     monkeypatch.setattr(getpass, "getuser", lambda: "localme")
 
     # Off by default: the hostname alone, and ssh (or its configuration's User line) picks the user.
@@ -924,7 +1642,9 @@ def test_enforce_ssh_user_logs_in_as_this_user(monkeypatch) -> None:
     assert default.enforce_ssh_user is False
     runner = Cluster(default).runner
     assert runner.username is None and runner.wrap(["squeue"])[-2] == "computecluster"
-    off = Cluster(ClusterConfig.from_dict({**data, "enforce_ssh_user": False}, "test")).runner
+    off = Cluster(
+        ClusterConfig.from_dict({**data, "enforce_ssh_user": False}, "test")
+    ).runner
     assert off.wrap(["squeue"])[-2] == "computecluster"
 
     config = ClusterConfig.from_dict({**data, "enforce_ssh_user": True}, "test")
@@ -932,19 +1652,32 @@ def test_enforce_ssh_user_logs_in_as_this_user(monkeypatch) -> None:
     runner = Cluster(config).runner
     assert runner.username == "localme" and runner.target == "localme@computecluster"
     assert runner.wrap(["squeue"])[-2:] == ["localme@computecluster", "bash -lc squeue"]
-    assert "'localme@computecluster'" in runner.hint(255) and "localme@computecluster" in runner.where
+    assert (
+        "'localme@computecluster'" in runner.hint(255)
+        and "localme@computecluster" in runner.where
+    )
     runner.login_shell = False
     assert runner.wrap(["squeue"])[-2:] == ["localme@computecluster", "squeue"]
     # A user in the hostname is kept.
-    runner = Cluster(ClusterConfig.from_dict({**data, "enforce_ssh_user": True, "hostname": "other@computecluster"},
-                                             "test")).runner
-    assert runner.username is None and runner.wrap(["squeue"])[-2] == "other@computecluster"
+    runner = Cluster(
+        ClusterConfig.from_dict(
+            {**data, "enforce_ssh_user": True, "hostname": "other@computecluster"},
+            "test",
+        )
+    ).runner
+    assert (
+        runner.username is None
+        and runner.wrap(["squeue"])[-2] == "other@computecluster"
+    )
     # It belongs to the cluster section of the server's configuration file.
-    assert ServerConfig.from_dict({"cluster": {**data, "enforce_ssh_user": True}}, "test").cluster.enforce_ssh_user
+    assert ServerConfig.from_dict(
+        {"cluster": {**data, "enforce_ssh_user": True}}, "test"
+    ).cluster.enforce_ssh_user
 
     # Without a user name to be had, ssh is given the hostname alone and picks the user itself.
     def no_user() -> str:
         raise OSError("No username set in the environment")
+
     monkeypatch.setattr(getpass, "getuser", no_user)
     runner = Cluster(config).runner
     assert runner.username is None and runner.wrap(["squeue"])[-2] == "computecluster"
@@ -954,21 +1687,40 @@ def test_command_input_keeps_unix_line_endings() -> None:
     """A job script goes to bsub/sbatch on stdin and must arrive with "\\n" line endings, also
     from Windows, where text-mode pipes turn them into "\\r\\n" ("/bin/bash^M: bad interpreter")."""
     script = "#!/bin/bash\necho æøå\nexit 0\n"
-    echo = [sys.executable, "-c", "import sys; sys.stdout.write(repr(sys.stdin.buffer.read()))"]
+    echo = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write(repr(sys.stdin.buffer.read()))",
+    ]
     assert LocalRunner()(echo, input=script).stdout == repr(script.encode("utf-8"))
     # Output with Windows line endings is normalized, so parsing does not depend on the platform.
-    crlf = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'a\\r\\nb\\r\\n')"]
+    crlf = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.buffer.write(b'a\\r\\nb\\r\\n')",
+    ]
     assert LocalRunner()(crlf).stdout == "a\nb\n"
 
 
 def test_config_paths_are_stripped() -> None:
     """A blank typed around a path in the configuration must not end up in every job path."""
     config = ClusterConfig.from_dict(
-        {"scheduler": "lsf", "hostname": "cluster", "queues": [{"name": "q", "cores_per_node": 4}],
-         "work_dir": " /reservoir/runs ", "flow_binary": " /apps/flow ",
-         "path_map": [{"local": " H:", "remote": " /reservoir "}]}, "test")
+        {
+            "scheduler": "lsf",
+            "hostname": "cluster",
+            "queues": [{"name": "q", "cores_per_node": 4}],
+            "work_dir": " /reservoir/runs ",
+            "flow_binary": " /apps/flow ",
+            "path_map": [{"local": " H:", "remote": " /reservoir "}],
+        },
+        "test",
+    )
     assert config.work_dir == "/reservoir/runs" and config.flow_binary == "/apps/flow"
     cluster = Cluster(config)
-    assert cluster._default_output_dir(PurePosixPath("/reservoir/a/CASE.DATA")).startswith("/reservoir/runs/CASE_job_")
-    assert cluster.to_remote("H:\\a\\CASE.DATA", "deck file") == "/reservoir/a/CASE.DATA"
+    assert cluster._default_output_dir(
+        PurePosixPath("/reservoir/a/CASE.DATA")
+    ).startswith("/reservoir/runs/CASE_job_")
+    assert (
+        cluster.to_remote("H:\\a\\CASE.DATA", "deck file") == "/reservoir/a/CASE.DATA"
+    )
     assert cluster.to_local("/reservoir/runs/x") == "H:\\runs\\x"

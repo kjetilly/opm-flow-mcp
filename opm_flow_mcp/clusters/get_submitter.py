@@ -15,5 +15,7 @@ SUBMITTERS: dict[str, type[BaseSubmitter]] = {
 def get_submitter(scheduler: str, runner: Runner) -> BaseSubmitter:
     """The submitter for a queueing system ("slurm", "lsf") or for none ("local")."""
     if scheduler not in SUBMITTERS:
-        raise ValueError(f"Unknown scheduler {scheduler!r}; known: {sorted(SUBMITTERS)}")
+        raise ValueError(
+            f"Unknown scheduler {scheduler!r}; known: {sorted(SUBMITTERS)}"
+        )
     return SUBMITTERS[scheduler](runner)

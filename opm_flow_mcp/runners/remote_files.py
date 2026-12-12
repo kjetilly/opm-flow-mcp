@@ -48,9 +48,13 @@ print(json.dumps(out))
 class RemoteFileError(Exception):
     """A file operation failed in an ordinary way (missing file, no permission)."""
 
-    def __init__(self, op: str, path: str, error_type: str, error: str, where: str) -> None:
+    def __init__(
+        self, op: str, path: str, error_type: str, error: str, where: str
+    ) -> None:
         self.op, self.path, self.error_type, self.error = op, path, error_type, error
-        super().__init__(f"File operation {op!r} on {path!r} failed ({where}): {error_type}: {error}")
+        super().__init__(
+            f"File operation {op!r} on {path!r} failed ({where}): {error_type}: {error}"
+        )
 
 
 class RemoteFiles:
@@ -73,14 +77,25 @@ class RemoteFiles:
         except CommandError as exc:
             if exc.returncode in (126, 127):
                 raise exc.with_explanation(
-                    exc.explanation + " File access on the execution host needs a Python 3 interpreter; "
-                    f"{self.python!r} could not be run. Set \"python\" in the cluster configuration.") from exc
+                    exc.explanation
+                    + " File access on the execution host needs a Python 3 interpreter; "
+                    f'{self.python!r} could not be run. Set "python" in the cluster configuration.'
+                ) from exc
             raise
         if not isinstance(data, dict) or "ok" not in data:
-            raise CommandError(f"Could not {what}: the file helper returned an unexpected answer.",
-                               command=cmd, stdout=json.dumps(data))
+            raise CommandError(
+                f"Could not {what}: the file helper returned an unexpected answer.",
+                command=cmd,
+                stdout=json.dumps(data),
+            )
         if not data["ok"]:
-            raise RemoteFileError(op, path, str(data.get("error_type")), str(data.get("error")), self.where)
+            raise RemoteFileError(
+                op,
+                path,
+                str(data.get("error_type")),
+                str(data.get("error")),
+                self.where,
+            )
         return data
 
     def mkdir(self, path: str) -> None:

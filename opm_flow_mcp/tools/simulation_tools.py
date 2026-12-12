@@ -24,17 +24,28 @@ from ..simulation.dbg_parser import parse_dbg
 
 
 def tool_validate_deck(arguments: dict[str, Any]) -> dict[str, Any]:
-    return DeckValidator()(arguments.get("deck_path", ""), float(arguments.get("timeout_seconds", 600)))
+    return DeckValidator()(
+        arguments.get("deck_path", ""), float(arguments.get("timeout_seconds", 600))
+    )
 
 
 def tool_run_deck(arguments: dict[str, Any]) -> dict[str, Any]:
-    if not settings.config().local.enabled:  # the tool is not even registered then; this guards direct calls
-        raise ToolError("Runs on this machine are disabled in the configuration (local.enabled is false). "
-                        "Use submit_job to run on the cluster.")
+    if (
+        not settings.config().local.enabled
+    ):  # the tool is not even registered then; this guards direct calls
+        raise ToolError(
+            "Runs on this machine are disabled in the configuration (local.enabled is false). "
+            "Use submit_job to run on the cluster."
+        )
     flow = check_flow()
     deck = resolve_deck(arguments.get("deck_path", ""))
     out = make_output_dir(deck, arguments.get("output_dir"), "run")
-    cmd = [str(flow), f"--output-dir={out}", *extra_flow_args(arguments.get("extra_args")), str(deck)]
+    cmd = [
+        str(flow),
+        f"--output-dir={out}",
+        *extra_flow_args(arguments.get("extra_args")),
+        str(deck),
+    ]
     run = Run(deck, out, cmd)
     RUNS[run.id] = run
 
@@ -44,7 +55,9 @@ def tool_run_deck(arguments: dict[str, Any]) -> dict[str, Any]:
             run.proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             result = run.describe()
-            result["note"] = f"Still running after {timeout} s; poll simulation_status with run_id."
+            result["note"] = (
+                f"Still running after {timeout} s; poll simulation_status with run_id."
+            )
             return result
         while run.ended is None:  # let the reaper close the log file
             time.sleep(0.01)
@@ -53,7 +66,9 @@ def tool_run_deck(arguments: dict[str, Any]) -> dict[str, Any]:
         return result
 
     result = run.describe()
-    result["note"] = "Simulation started in background. Use simulation_status / simulation_result with this run_id."
+    result["note"] = (
+        "Simulation started in background. Use simulation_status / simulation_result with this run_id."
+    )
     return result
 
 
@@ -61,16 +76,22 @@ def tool_cancel_run(arguments: dict[str, Any]) -> dict[str, Any]:
     run_id = arguments.get("run_id")
     run = RUNS.get(run_id) if run_id else None
     if run is None:
-        raise ToolError(f"Unknown run_id {run_id!r}. Known runs: {sorted(RUNS) or 'none'}. Runs started before "
-                        "the server last restarted cannot be cancelled with this tool.")
+        raise ToolError(
+            f"Unknown run_id {run_id!r}. Known runs: {sorted(RUNS) or 'none'}. Runs started before "
+            "the server last restarted cannot be cancelled with this tool."
+        )
     cancelled = run.cancel()
     while run.ended is None:  # let the reaper close the log file
         time.sleep(0.01)
     result = run.describe()
     if cancelled:
-        result["note"] = "flow was stopped. Results written before it stopped stay in output_dir."
+        result["note"] = (
+            "flow was stopped. Results written before it stopped stay in output_dir."
+        )
     else:
-        result["note"] = f"Nothing to cancel: flow had already exited with return code {run.returncode}."
+        result["note"] = (
+            f"Nothing to cancel: flow had already exited with return code {run.returncode}."
+        )
     result["status"] = status_from(run, run.dbg_path)
     return result
 

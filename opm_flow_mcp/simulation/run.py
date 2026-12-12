@@ -43,8 +43,14 @@ class Run:
             cwd=str(deck.parent),
             start_new_session=True,
         )
-        logger.info("run %s: started flow pid=%d deck=%s output_dir=%s cmd=%s",
-                    self.id, self.proc.pid, deck, output_dir, " ".join(cmd))
+        logger.info(
+            "run %s: started flow pid=%d deck=%s output_dir=%s cmd=%s",
+            self.id,
+            self.proc.pid,
+            deck,
+            output_dir,
+            " ".join(cmd),
+        )
         threading.Thread(target=self._reap, name=f"reap-{self.id}", daemon=True).start()
 
     def _reap(self) -> None:
@@ -52,8 +58,13 @@ class Run:
         self.ended = time.time()
         self._fh.close()
         log_fn = logger.info if rc == 0 else logger.warning
-        log_fn("run %s: flow exited rc=%d after %.2f s (stdout log: %s)",
-               self.id, rc, self.ended - self.started, self.stdout_path)
+        log_fn(
+            "run %s: flow exited rc=%d after %.2f s (stdout log: %s)",
+            self.id,
+            rc,
+            self.ended - self.started,
+            self.stdout_path,
+        )
 
     @property
     def returncode(self) -> int | None:
@@ -81,7 +92,11 @@ class Run:
         try:
             self.proc.wait(timeout=grace_seconds)
         except subprocess.TimeoutExpired:
-            logger.warning("run %s: flow still running %g s after SIGTERM; sending SIGKILL", self.id, grace_seconds)
+            logger.warning(
+                "run %s: flow still running %g s after SIGTERM; sending SIGKILL",
+                self.id,
+                grace_seconds,
+            )
             self._signal(kill=True)
             self.proc.wait(timeout=30)
         return True
@@ -112,7 +127,9 @@ def locate_run(arguments: dict[str, Any]) -> tuple[Run | None, Path]:
     if run_id:
         run = RUNS.get(run_id)
         if run is None:
-            raise ToolError(f"Unknown run_id {run_id!r}. Known runs: {sorted(RUNS) or 'none'}")
+            raise ToolError(
+                f"Unknown run_id {run_id!r}. Known runs: {sorted(RUNS) or 'none'}"
+            )
         return run, run.dbg_path
     dbg = arguments.get("dbg_path")
     if dbg:
@@ -120,9 +137,15 @@ def locate_run(arguments: dict[str, Any]) -> tuple[Run | None, Path]:
     deck_path = arguments.get("deck_path")
     if deck_path:
         deck = Path(deck_path).expanduser().resolve()
-        out = Path(arguments["output_dir"]).expanduser().resolve() if arguments.get("output_dir") else deck.parent
+        out = (
+            Path(arguments["output_dir"]).expanduser().resolve()
+            if arguments.get("output_dir")
+            else deck.parent
+        )
         return None, out / f"{deck.stem}.DBG"
-    raise ToolError("Provide one of run_id, dbg_path, or deck_path (optionally with output_dir)")
+    raise ToolError(
+        "Provide one of run_id, dbg_path, or deck_path (optionally with output_dir)"
+    )
 
 
 def status_from(run: Run | None, dbg: Path) -> dict[str, Any]:
@@ -131,10 +154,18 @@ def status_from(run: Run | None, dbg: Path) -> dict[str, Any]:
     cancelled = run is not None and run.cancelled_at is not None and not running
     if not dbg.is_file():
         if running:
-            return {"state": "starting", "dbg_file": str(dbg), "process": run.describe()}  # type: ignore[union-attr]
+            return {
+                "state": "starting",
+                "dbg_file": str(dbg),
+                "process": run.describe(),
+            }  # type: ignore[union-attr]
         if cancelled:
-            return {"state": "cancelled", "dbg_file": str(dbg), "process": run.describe(),  # type: ignore[union-attr]
-                    "note": "Cancelled with cancel_run before flow wrote its DBG file."}
+            return {
+                "state": "cancelled",
+                "dbg_file": str(dbg),
+                "process": run.describe(),  # type: ignore[union-attr]
+                "note": "Cancelled with cancel_run before flow wrote its DBG file.",
+            }
         raise ToolError(f"DBG file not found: {dbg}")
 
     info = parse_dbg(dbg)
@@ -187,5 +218,3 @@ def status_from(run: Run | None, dbg: Path) -> dict[str, Any]:
         status["errors"] = parse_messages(src)["errors"][-10:]
         status["last_lines"] = info["last_lines"]
     return status
-
-

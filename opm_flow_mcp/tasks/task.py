@@ -17,7 +17,9 @@ class Task:
     """One tools/call running in the background, in the wire vocabulary of the tasks extension."""
 
     def __init__(self, tool: str, ttl_ms: int, poll_ms: int) -> None:
-        self.id = uuid.uuid4().hex + uuid.uuid4().hex  # unguessable, as the spec requires
+        self.id = (
+            uuid.uuid4().hex + uuid.uuid4().hex
+        )  # unguessable, as the spec requires
         self.tool = tool
         self.status = "working"
         self.status_message: str | None = f"{tool} is running"
@@ -34,8 +36,12 @@ class Task:
 
     def wire(self, detailed: bool) -> dict[str, Any]:
         out: dict[str, Any] = {
-            "taskId": self.id, "status": self.status, "createdAt": self.created_at,
-            "lastUpdatedAt": self.updated_at, "ttlMs": self.ttl_ms, "pollIntervalMs": self.poll_ms,
+            "taskId": self.id,
+            "status": self.status,
+            "createdAt": self.created_at,
+            "lastUpdatedAt": self.updated_at,
+            "ttlMs": self.ttl_ms,
+            "pollIntervalMs": self.poll_ms,
         }
         if self.status_message:
             out["statusMessage"] = self.status_message

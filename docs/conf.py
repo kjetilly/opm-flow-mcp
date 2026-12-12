@@ -104,7 +104,9 @@ def unwrap_field_annotations(app, obj, bound_method: bool) -> None:
         if get_origin(hint) is Annotated:
             base, *extras = get_args(hint)
             obj.__annotations__[name] = base
-            text = next((e.description for e in extras if getattr(e, "description", None)), None)
+            text = next(
+                (e.description for e in extras if getattr(e, "description", None)), None
+            )
             if text and name != "return":
                 descriptions.append((name, text))
     if descriptions:
@@ -116,7 +118,9 @@ def annotate_parameters(app, what, name, obj, options, lines: list[str]) -> None
     are plain text, so * (as in the wildcard WBHP:*) must not start emphasis."""
     found = _field_descriptions.get(id(obj))
     if found and found[0] is obj:
-        lines += [""] + [f":param {p}: {text.replace('*', chr(92) + '*')}" for p, text in found[1]]
+        lines += [""] + [
+            f":param {p}: {text.replace('*', chr(92) + '*')}" for p, text in found[1]
+        ]
 
 
 def setup(app):

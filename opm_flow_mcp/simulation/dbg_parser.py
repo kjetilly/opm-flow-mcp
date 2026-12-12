@@ -16,8 +16,12 @@ RE_SIM_STEP = re.compile(r"^-+\s+Simulation step number (\d+)\s+-+")
 RE_WELL_REPORT = re.compile(r"^\s*WELLS\s+AT\s+([\d.eE+-]+)\s+DAYS")
 RE_REPORT_DATE = re.compile(r"^\s*REPORT\s+(\d+)\s+(\d+ \w+ \d+)")
 RE_TABLE_TITLE = re.compile(r"^=+\s+([A-Z/ ]+?)\s+=+$")
-RE_STEP_TIME = re.compile(r"^Time step took ([\d.eE+-]+) seconds; total solver time ([\d.eE+-]+) seconds")
-RE_SUMMARY_LINE = re.compile(r"^([A-Za-z][A-Za-z /]*?):\s+([\d.eE+-]+)(?:\s*s)?(?:\s*\(Wasted:\s*([\d.eE+-]+)(?:\s*s)?;\s*([\d.eE+-]+)%\))?\s*$")
+RE_STEP_TIME = re.compile(
+    r"^Time step took ([\d.eE+-]+) seconds; total solver time ([\d.eE+-]+) seconds"
+)
+RE_SUMMARY_LINE = re.compile(
+    r"^([A-Za-z][A-Za-z /]*?):\s+([\d.eE+-]+)(?:\s*s)?(?:\s*\(Wasted:\s*([\d.eE+-]+)(?:\s*s)?;\s*([\d.eE+-]+)%\))?\s*$"
+)
 RE_ERROR_COUNT = re.compile(r"^(Warnings|Info|Errors|Bugs|Debug|Problems)\s+(\d+)\s*$")
 RE_FLOW_VERSION = re.compile(r"Flow\s+[Vv]ersion\s*=?\s*(\S+)|This is flow (\S+)")
 
@@ -38,7 +42,9 @@ def read_lines(path: Path) -> list[str]:
         return fh.read().splitlines()
 
 
-def parse_messages(lines: list[str], kinds: tuple[str, ...] = ("Error", "Warning", "Problem", "Bug")) -> dict[str, list[str]]:
+def parse_messages(
+    lines: list[str], kinds: tuple[str, ...] = ("Error", "Warning", "Problem", "Bug")
+) -> dict[str, list[str]]:
     """Collect 'Error: ...' style messages (PRT / stdout format). A message continues
     until the next blank line."""
     out: dict[str, list[str]] = {k.lower() + "s": [] for k in kinds}
@@ -192,14 +198,24 @@ def parse_dbg(path: Path) -> dict[str, Any]:
                 info["total_solver_time_s"] = float(m.group(2))
             m = RE_WELL_REPORT.match(line)
             if m:
-                current_report = {"day": _num(m.group(1)), "report_step": None, "date": None, "tables": {}}
+                current_report = {
+                    "day": _num(m.group(1)),
+                    "report_step": None,
+                    "date": None,
+                    "tables": {},
+                }
                 if i + 1 < n:
                     m2 = RE_REPORT_DATE.match(lines[i + 1])
                     if m2:
                         current_report["report_step"] = int(m2.group(1))
                         current_report["date"] = m2.group(2)
                 info["last_well_report"] = current_report
-            elif current_report is not None and RE_TABLE_TITLE.match(line) and i + 1 < n and lines[i + 1].lstrip().startswith(":"):
+            elif (
+                current_report is not None
+                and RE_TABLE_TITLE.match(line)
+                and i + 1 < n
+                and lines[i + 1].lstrip().startswith(":")
+            ):
                 table, j = parse_table(lines, i)
                 current_report["tables"][table["title"]] = table
                 i = j

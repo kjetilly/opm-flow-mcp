@@ -37,12 +37,17 @@ import tempfile
 import time
 from pathlib import Path
 
-STATE = Path(os.environ.get("FAKE_LSF_DIR", os.path.join(tempfile.gettempdir(), "fake_lsf")))
+STATE = Path(
+    os.environ.get("FAKE_LSF_DIR", os.path.join(tempfile.gettempdir(), "fake_lsf"))
+)
 
 
 def queues() -> dict[str, int]:
     spec = os.environ.get("FAKE_LSF_QUEUES", "normal:8,short:2")
-    return {name: int(slots) for name, slots in (item.split(":") for item in spec.split(","))}
+    return {
+        name: int(slots)
+        for name, slots in (item.split(":") for item in spec.split(","))
+    }
 
 
 def job_file(job_id: str) -> Path:
@@ -132,15 +137,38 @@ def bsub(args: list[str]) -> int:
         return 255
     job_id = next_id()
     (STATE / f"job_{job_id}.sh").write_text(script)
-    write_job({"JOBID": job_id, "STAT": "PEND", "QUEUE": queue, "JOB_NAME": name, "SLOTS": str(slots),
-               "EXIT_CODE": "", "EXIT_REASON": "", "PEND_REASON": "New job is waiting for scheduling;",
-               "EXEC_HOST": "", "SUBMIT_TIME": stamp(), "START_TIME": "", "FINISH_TIME": "", "_log": log})
-    subprocess.Popen([sys.executable, __file__, "_run", job_id], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    if os.environ.get("FAKE_LSF_BSUB_MESSAGE"):  # e.g. a site wrapper that words it differently
+    write_job(
+        {
+            "JOBID": job_id,
+            "STAT": "PEND",
+            "QUEUE": queue,
+            "JOB_NAME": name,
+            "SLOTS": str(slots),
+            "EXIT_CODE": "",
+            "EXIT_REASON": "",
+            "PEND_REASON": "New job is waiting for scheduling;",
+            "EXEC_HOST": "",
+            "SUBMIT_TIME": stamp(),
+            "START_TIME": "",
+            "FINISH_TIME": "",
+            "_log": log,
+        }
+    )
+    subprocess.Popen(
+        [sys.executable, __file__, "_run", job_id],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    if os.environ.get(
+        "FAKE_LSF_BSUB_MESSAGE"
+    ):  # e.g. a site wrapper that words it differently
         print(os.environ["FAKE_LSF_BSUB_MESSAGE"])
     else:
-        print(f"Job <{job_id}> is submitted to {'default ' if default_queue else ''}queue <{queue}>.")
+        print(
+            f"Job <{job_id}> is submitted to {'default ' if default_queue else ''}queue <{queue}>."
+        )
     return 0
 
 
@@ -156,11 +184,20 @@ def run_job(job_id: str) -> int:
         job = read_job(job_id)
         if job["STAT"] != "PEND":  # killed while pending
             return 0
-        job.update(STAT="RUN", PEND_REASON="", EXEC_HOST=f"{job['SLOTS']}*{host}", START_TIME=stamp())
+        job.update(
+            STAT="RUN",
+            PEND_REASON="",
+            EXEC_HOST=f"{job['SLOTS']}*{host}",
+            START_TIME=stamp(),
+        )
         write_job(job)
     with open(job["_log"] or os.devnull, "wb") as log:
-        rc = subprocess.call(["bash", str(STATE / f"job_{job_id}.sh")], stdout=log, stderr=subprocess.STDOUT,
-                             stdin=subprocess.DEVNULL)
+        rc = subprocess.call(
+            ["bash", str(STATE / f"job_{job_id}.sh")],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+        )
     with locked():
         job = read_job(job_id)
         if job["STAT"] != "RUN":  # killed
@@ -169,7 +206,11 @@ def run_job(job_id: str) -> int:
         if rc == 0:
             job.update(STAT="DONE")
         else:
-            job.update(STAT="EXIT", EXIT_CODE=str(rc), EXIT_REASON=f"TERM_UNKNOWN: job exited with exit code {rc}")
+            job.update(
+                STAT="EXIT",
+                EXIT_CODE=str(rc),
+                EXIT_REASON=f"TERM_UNKNOWN: job exited with exit code {rc}",
+            )
         write_job(job)
     return 0
 
@@ -190,8 +231,13 @@ def bkill(args: list[str]) -> int:
                 print(f"Job <{job_id}>: Job has already finished", file=sys.stderr)
                 rc = 255
                 continue
-            job.update(STAT="EXIT", EXIT_CODE="130", EXIT_REASON="TERM_OWNER: job killed by owner",
-                       PEND_REASON="", FINISH_TIME=stamp())
+            job.update(
+                STAT="EXIT",
+                EXIT_CODE="130",
+                EXIT_REASON="TERM_OWNER: job killed by owner",
+                PEND_REASON="",
+                FINISH_TIME=stamp(),
+            )
             write_job(job)
             if job.get("_pid"):
                 with contextlib.suppress(ProcessLookupError):
@@ -209,7 +255,9 @@ def table(records: list[dict], fields: list[str]) -> None:
 def bjobs(args: list[str]) -> int:
     as_json = take_flag(args, "-json")
     take_flag(args, "-a")
-    fields = [f.upper() for f in (take(args, "-o") or "jobid stat queue job_name").split()]
+    fields = [
+        f.upper() for f in (take(args, "-o") or "jobid stat queue job_name").split()
+    ]
     name = take(args, "-J")
     unsupported = [a for a in args if a.startswith("-")]
     if unsupported:
@@ -224,7 +272,9 @@ def bjobs(args: list[str]) -> int:
             if job_id in by_id:
                 records.append({f: by_id[job_id].get(f, "") for f in fields})
             else:
-                records.append({"JOBID": job_id, "ERROR": f"Job <{job_id}> is not found"})
+                records.append(
+                    {"JOBID": job_id, "ERROR": f"Job <{job_id}> is not found"}
+                )
                 rc = 255
     else:
         selected = [j for j in jobs if name is None or j["JOB_NAME"] == name]
@@ -233,7 +283,11 @@ def bjobs(args: list[str]) -> int:
             rc = 255
         records = [{f: j.get(f, "") for f in fields} for j in selected]
     if as_json:
-        print(json.dumps({"COMMAND": "bjobs", "JOBS": len(records), "RECORDS": records}, indent=2))
+        print(
+            json.dumps(
+                {"COMMAND": "bjobs", "JOBS": len(records), "RECORDS": records}, indent=2
+            )
+        )
     else:
         table(records, fields)
     return rc
@@ -241,7 +295,12 @@ def bjobs(args: list[str]) -> int:
 
 def bqueues(args: list[str]) -> int:
     as_json = take_flag(args, "-json")
-    fields = [f.upper() for f in (take(args, "-o") or "queue_name priority status max njobs pend run").split()]
+    fields = [
+        f.upper()
+        for f in (
+            take(args, "-o") or "queue_name priority status max njobs pend run"
+        ).split()
+    ]
     if args:
         print(f"bqueues: unsupported arguments {args}", file=sys.stderr)
         return 255
@@ -251,11 +310,23 @@ def bqueues(args: list[str]) -> int:
         mine = [j for j in jobs if j["QUEUE"] == name]
         pend = sum(1 for j in mine if j["STAT"] == "PEND")
         run = sum(1 for j in mine if j["STAT"] == "RUN")
-        rec = {"QUEUE_NAME": name, "PRIORITY": str(30 + priority), "STATUS": "Open:Active", "MAX": str(slots),
-               "NJOBS": str(pend + run), "PEND": str(pend), "RUN": str(run)}
+        rec = {
+            "QUEUE_NAME": name,
+            "PRIORITY": str(30 + priority),
+            "STATUS": "Open:Active",
+            "MAX": str(slots),
+            "NJOBS": str(pend + run),
+            "PEND": str(pend),
+            "RUN": str(run),
+        }
         records.append({f: rec.get(f, "") for f in fields})
     if as_json:
-        print(json.dumps({"COMMAND": "bqueues", "QUEUES": len(records), "RECORDS": records}, indent=2))
+        print(
+            json.dumps(
+                {"COMMAND": "bqueues", "QUEUES": len(records), "RECORDS": records},
+                indent=2,
+            )
+        )
     else:
         table(records, fields)
     return 0
@@ -265,7 +336,9 @@ def main() -> int:
     command, args = sys.argv[1], sys.argv[2:]
     if command == "_run":
         return run_job(args[0])
-    return {"bsub": bsub, "bjobs": bjobs, "bqueues": bqueues, "bkill": bkill}[command](args)
+    return {"bsub": bsub, "bjobs": bjobs, "bqueues": bqueues, "bkill": bkill}[command](
+        args
+    )
 
 
 if __name__ == "__main__":

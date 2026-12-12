@@ -21,8 +21,12 @@ class FlowOptions:
     help text is parsed.
     """
 
-    def __init__(self, runner: Callable[..., subprocess.CompletedProcess[str]], flow_binary: str,
-                 setup_commands: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        runner: Callable[..., subprocess.CompletedProcess[str]],
+        flow_binary: str,
+        setup_commands: list[str] | None = None,
+    ) -> None:
         self._run = runner
         self.flow_binary = flow_binary
         self.setup_commands = list(setup_commands or [])
@@ -38,12 +42,21 @@ class FlowOptions:
         if not options:
             raise CommandError.from_result(
                 f"Could not {what}: the command ran, but its output has no option lines of the form "
-                "'--name=TYPE description'.", result)
-        out: dict[str, Any] = {"flow_binary": self.flow_binary, "command": list(result.args),
-                               "num_options_total": len(options)}
+                "'--name=TYPE description'.",
+                result,
+            )
+        out: dict[str, Any] = {
+            "flow_binary": self.flow_binary,
+            "command": list(result.args),
+            "num_options_total": len(options),
+        }
         if pattern:
             needle = pattern.lower()
-            options = [o for o in options if needle in o["option"].lower() or needle in o["description"].lower()]
+            options = [
+                o
+                for o in options
+                if needle in o["option"].lower() or needle in o["description"].lower()
+            ]
             out["pattern"] = pattern
         out["num_options"] = len(options)
         out["options"] = options

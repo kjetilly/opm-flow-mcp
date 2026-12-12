@@ -23,25 +23,40 @@ logger = logging.getLogger("opm_flow_mcp")
 def _summarize(value: Any, limit: int = 2000) -> str:
     """Compact JSON for log lines, truncated so huge payloads don't flood the log."""
     if isinstance(value, dict):
-        value = {k: v for k, v in value.items() if not k.startswith("_")}  # e.g. raw PNG bytes
+        value = {
+            k: v for k, v in value.items() if not k.startswith("_")
+        }  # e.g. raw PNG bytes
     try:
         text = json.dumps(value, default=str, separators=(",", ":"))
     except (TypeError, ValueError):
         text = repr(value)
-    return text if len(text) <= limit else text[:limit] + f"... <{len(text) - limit} more chars>"
+    return (
+        text
+        if len(text) <= limit
+        else text[:limit] + f"... <{len(text) - limit} more chars>"
+    )
 
 
 RunLocator = Annotated[str | None, Field(description="Run id returned by run_deck.")]
-DbgPath = Annotated[str | None, Field(description="Path to a .DBG file (alternative to run_id).")]
+DbgPath = Annotated[
+    str | None, Field(description="Path to a .DBG file (alternative to run_id).")
+]
 DeckLocator = Annotated[
     str | None,
-    Field(description="Path to the .DATA deck; the DBG is looked up as <output_dir or deck dir>/<DECK>.DBG "
-                      "(alternative to run_id)."),
+    Field(
+        description="Path to the .DATA deck; the DBG is looked up as <output_dir or deck dir>/<DECK>.DBG "
+        "(alternative to run_id)."
+    ),
 ]
-OutputDirLocator = Annotated[str | None, Field(description="Output directory used for the run (used with deck_path).")]
+OutputDirLocator = Annotated[
+    str | None,
+    Field(description="Output directory used for the run (used with deck_path)."),
+]
 ExtraArgs = Annotated[
     list[str] | None,
-    Field(description='Additional flow command line options, e.g. ["--threads-per-process=2"].'),
+    Field(
+        description='Additional flow command line options, e.g. ["--threads-per-process=2"].'
+    ),
 ]
 
 
@@ -51,9 +66,24 @@ def drop_none(**kwargs: Any) -> dict[str, Any]:
 
 def _outcome(result: dict[str, Any]) -> str:
     """Short, tool-specific summary of a result for the log line."""
-    keys = ("valid", "failed_stage", "run_id", "job_id", "ensemble_id", "found", "state", "progress_percent", "complete", "return_code",
-            "cancel_requested", "num_cancel_requested", "num_points", "num_cells", "image_file",
-            "output_file")
+    keys = (
+        "valid",
+        "failed_stage",
+        "run_id",
+        "job_id",
+        "ensemble_id",
+        "found",
+        "state",
+        "progress_percent",
+        "complete",
+        "return_code",
+        "cancel_requested",
+        "num_cancel_requested",
+        "num_points",
+        "num_cells",
+        "image_file",
+        "output_file",
+    )
     parts = [f"{k}={result[k]}" for k in keys if k in result and result[k] is not None]
     if isinstance(result.get("status"), dict):
         parts.append(f"status.state={result['status'].get('state')}")
@@ -75,16 +105,39 @@ async def invoke(tool: str, impl: Any, args: dict[str, Any]) -> dict[str, Any]:
     try:
         result = await anyio.to_thread.run_sync(impl, args)
     except ToolError as exc:
-        logger.warning("call #%d %s failed after %.3f s: %s", call_id, tool, time.monotonic() - started, exc)
+        logger.warning(
+            "call #%d %s failed after %.3f s: %s",
+            call_id,
+            tool,
+            time.monotonic() - started,
+            exc,
+        )
         raise
     except (CommandError, RemoteFileError, ConfigError, JobError) as exc:
         # Expected failures of the cluster layer: pass the explanation and the complete
         # command output on to the client instead of a generic "internal error".
-        logger.warning("call #%d %s failed after %.3f s: %s", call_id, tool, time.monotonic() - started, exc)
+        logger.warning(
+            "call #%d %s failed after %.3f s: %s",
+            call_id,
+            tool,
+            time.monotonic() - started,
+            exc,
+        )
         raise ToolError(f"{type(exc).__name__}: {exc}") from exc
     except Exception:
-        logger.exception("call #%d %s crashed after %.3f s", call_id, tool, time.monotonic() - started)
+        logger.exception(
+            "call #%d %s crashed after %.3f s",
+            call_id,
+            tool,
+            time.monotonic() - started,
+        )
         raise
-    logger.info("call #%d %s ok after %.3f s: %s", call_id, tool, time.monotonic() - started, _outcome(result))
+    logger.info(
+        "call #%d %s ok after %.3f s: %s",
+        call_id,
+        tool,
+        time.monotonic() - started,
+        _outcome(result),
+    )
     logger.debug("call #%d %s result=%s", call_id, tool, _summarize(result))
     return result

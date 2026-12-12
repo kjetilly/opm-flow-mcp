@@ -14,7 +14,9 @@ def return_code_hint(runner: Any, result: subprocess.CompletedProcess[str]) -> s
     return explain(result.returncode) if explain and result.returncode else ""
 
 
-def parse_json(result: subprocess.CompletedProcess[str], what: str, hint: str = "") -> Any:
+def parse_json(
+    result: subprocess.CompletedProcess[str], what: str, hint: str = ""
+) -> Any:
     """Decode the stdout of a finished command as JSON; the full output is kept in the error."""
     try:
         return json.loads(result.stdout)
@@ -33,11 +35,19 @@ def parse_json(result: subprocess.CompletedProcess[str], what: str, hint: str = 
             reason = f"{name!r} exited with return code {result.returncode} and printed no valid JSON."
         else:
             reason = f"{name!r} succeeded but its output is not valid JSON ({exc})."
-        raise CommandError.from_result(f"Could not {what}: {reason}{hint}", result) from exc
+        raise CommandError.from_result(
+            f"Could not {what}: {reason}{hint}", result
+        ) from exc
 
 
-def run_json(runner: Callable[..., subprocess.CompletedProcess[str]], cmd: list[str], *, what: str,
-             check: bool = True, **kwargs: Any) -> Any:
+def run_json(
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+    cmd: list[str],
+    *,
+    what: str,
+    check: bool = True,
+    **kwargs: Any,
+) -> Any:
     """Run a command that prints a JSON document and return the decoded document."""
     result = runner(cmd, what=what, check=check, **kwargs)
     return parse_json(result, what, return_code_hint(runner, result))

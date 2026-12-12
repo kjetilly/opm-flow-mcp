@@ -33,7 +33,13 @@ class JobScript:
     def __init__(self, setup_commands: list[str] | None = None) -> None:
         self.setup_commands = list(setup_commands or [])
 
-    def __call__(self, *, name: str, command: list[str], workdir: str, status_file: str) -> str:
-        return TEMPLATE.format(name=name, status_file=shlex.quote(status_file),
-                               setup="\n".join(self.setup_commands), workdir=shlex.quote(workdir),
-                               command=shlex.join(command))
+    def __call__(
+        self, *, name: str, command: list[str], workdir: str, status_file: str
+    ) -> str:
+        return TEMPLATE.format(
+            name=name,
+            status_file=shlex.quote(status_file),
+            setup="\n".join(self.setup_commands),
+            workdir=shlex.quote(workdir),
+            command=shlex.join(command),
+        )

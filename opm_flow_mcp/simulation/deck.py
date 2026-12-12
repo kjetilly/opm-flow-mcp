@@ -18,7 +18,7 @@ def resolve_deck(deck_path: str) -> Path:
         raise ToolError("deck_path is required")
     deck = Path(deck_path).expanduser()
     if not deck.is_absolute():
-        deck = (Path.cwd() / deck)
+        deck = Path.cwd() / deck
     deck = deck.resolve()
     if not deck.is_file():
         raise ToolError(f"Deck file not found: {deck}")
@@ -38,7 +38,9 @@ def make_output_dir(deck: Path, output_dir: str | None, tag: str) -> Path:
 def check_flow() -> Path:
     flow = flow_binary()
     if not flow.is_file() or not os.access(flow, os.X_OK):
-        raise ToolError(f"flow executable not found or not executable: {flow} (set OPM_FLOW_BINARY)")
+        raise ToolError(
+            f"flow executable not found or not executable: {flow} (set OPM_FLOW_BINARY)"
+        )
     return flow
 
 
@@ -46,12 +48,16 @@ def extra_flow_args(args: Any) -> list[str]:
     if args is None:
         return []
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        raise ToolError("extra_args must be a list of strings, e.g. [\"--threads-per-process=2\"]")
+        raise ToolError(
+            'extra_args must be a list of strings, e.g. ["--threads-per-process=2"]'
+        )
     for a in args:
         if not a.startswith("--"):
-            raise ToolError(f"extra_args entries must be flow options starting with '--': {a!r}")
+            raise ToolError(
+                f"extra_args entries must be flow options starting with '--': {a!r}"
+            )
         if a.startswith("--output-dir"):
-            raise ToolError("Use the output_dir argument instead of --output-dir in extra_args")
+            raise ToolError(
+                "Use the output_dir argument instead of --output-dir in extra_args"
+            )
     return list(args)
-
-

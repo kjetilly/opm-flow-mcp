@@ -52,7 +52,8 @@ def reader() -> readers.OpmReader | readers.ResdataReader:
         raise ToolError(
             f"numpy is not installed in this server's Python ({sys.executable}). The output tools "
             f"need {name if name != 'none' else 'a reader'}, numpy and matplotlib: "
-            f"`pip install {name if name != 'none' else 'opm'} numpy matplotlib`.")
+            f"`pip install {name if name != 'none' else 'opm'} numpy matplotlib`."
+        )
     return readers.load(name)
 
 
@@ -68,15 +69,27 @@ def require_packages() -> None:
     if not found:
         raise ToolError(
             f"matplotlib is not installed in this server's Python ({sys.executable}). The output "
-            f"tools need {name}, numpy and matplotlib: `pip install {name} numpy matplotlib`.")
+            f"tools need {name}, numpy and matplotlib: `pip install {name} numpy matplotlib`."
+        )
 
 
 # ---------------------------------------------------------------------------
 # Locating output files
 # ---------------------------------------------------------------------------
 
-OUTPUT_SUFFIXES = (".EGRID", ".INIT", ".UNRST", ".SMSPEC", ".UNSMRY", ".ESMRY", ".DBG", ".PRT",
-                   ".RSM", ".DATA", ".data")
+OUTPUT_SUFFIXES = (
+    ".EGRID",
+    ".INIT",
+    ".UNRST",
+    ".SMSPEC",
+    ".UNSMRY",
+    ".ESMRY",
+    ".DBG",
+    ".PRT",
+    ".RSM",
+    ".DATA",
+    ".data",
+)
 
 
 def case_base(arguments: dict[str, Any], runs: dict[str, Any]) -> Path:
@@ -85,7 +98,9 @@ def case_base(arguments: dict[str, Any], runs: dict[str, Any]) -> Path:
     if run_id:
         run = runs.get(run_id)
         if run is None:
-            raise ToolError(f"Unknown run_id {run_id!r}. Known runs: {sorted(runs) or 'none'}")
+            raise ToolError(
+                f"Unknown run_id {run_id!r}. Known runs: {sorted(runs) or 'none'}"
+            )
         return run.output_dir / run.deck.stem
     case_path = arguments.get("case_path")
     if case_path:
@@ -93,16 +108,24 @@ def case_base(arguments: dict[str, Any], runs: dict[str, Any]) -> Path:
         if p.is_dir():
             grids = sorted(p.glob("*.EGRID"))
             if len(grids) != 1:
-                raise ToolError(f"{p} is a directory with {len(grids)} EGRID files; give the file "
-                                f"or the case name instead ({[g.name for g in grids]})")
+                raise ToolError(
+                    f"{p} is a directory with {len(grids)} EGRID files; give the file "
+                    f"or the case name instead ({[g.name for g in grids]})"
+                )
             return grids[0].with_suffix("")
         return p.with_suffix("") if p.suffix in OUTPUT_SUFFIXES else p
     deck_path = arguments.get("deck_path")
     if deck_path:
         deck = Path(deck_path).expanduser().resolve()
-        out = Path(arguments["output_dir"]).expanduser().resolve() if arguments.get("output_dir") else deck.parent
+        out = (
+            Path(arguments["output_dir"]).expanduser().resolve()
+            if arguments.get("output_dir")
+            else deck.parent
+        )
         return out / deck.stem
-    raise ToolError("Provide one of run_id, case_path, or deck_path (optionally with output_dir)")
+    raise ToolError(
+        "Provide one of run_id, case_path, or deck_path (optionally with output_dir)"
+    )
 
 
 def _file(base: Path, suffix: str, required: bool = True) -> Path | None:
@@ -110,8 +133,10 @@ def _file(base: Path, suffix: str, required: bool = True) -> Path | None:
     if p.is_file():
         return p
     if required:
-        raise ToolError(f"Output file not found: {p}. Only unified, unformatted output "
-                        f"(EGRID/INIT/UNRST/SMSPEC+UNSMRY) is supported.")
+        raise ToolError(
+            f"Output file not found: {p}. Only unified, unformatted output "
+            f"(EGRID/INIT/UNRST/SMSPEC+UNSMRY) is supported."
+        )
     return None
 
 
@@ -152,10 +177,14 @@ class Grid:
         self.z = np.asarray(f["ZCORN"], dtype=float).reshape(nz, 2, ny, 2, nx, 2)
         jj = np.arange(ny)[:, None] + np.arange(2)[None, :]
         ii = np.arange(nx)[:, None] + np.arange(2)[None, :]
-        pil = coord[jj[:, :, None, None], ii[None, None, :, :]][None, None]  # 1,1,ny,2,nx,2,6
+        pil = coord[jj[:, :, None, None], ii[None, None, :, :]][
+            None, None
+        ]  # 1,1,ny,2,nx,2,6
         ztop, zbot = pil[..., 2], pil[..., 5]
         vertical = zbot == ztop
-        t = np.where(vertical, 0.0, (self.z - ztop) / np.where(vertical, 1.0, zbot - ztop))
+        t = np.where(
+            vertical, 0.0, (self.z - ztop) / np.where(vertical, 1.0, zbot - ztop)
+        )
         self.x = pil[..., 0] + (pil[..., 3] - pil[..., 0]) * t
         self.y = pil[..., 1] + (pil[..., 4] - pil[..., 1]) * t
 
@@ -175,8 +204,10 @@ class Grid:
             out = values.astype(float)
             out[~self.actnum] = np.nan
             return out
-        raise ToolError(f"Array {name} has {values.size} values; expected {self.nactive} (active) "
-                        f"or {self.nglobal} (global) cells")
+        raise ToolError(
+            f"Array {name} has {values.size} values; expected {self.nactive} (active) "
+            f"or {self.nglobal} (global) cells"
+        )
 
     def centers(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Cell centre coordinates (mean of the 8 corners), each of shape (nz, ny, nx)."""
@@ -191,9 +222,15 @@ class Grid:
             return "j", 1, "2D cross-section model (NY=1): plotting the x-z plane"
         if self.nx == 1:
             return "i", 1, "2D cross-section model (NX=1): plotting the y-z plane"
-        return "k", 1, "3D model and no slice given: plotting layer K=1 (set slice_axis/slice_index)"
+        return (
+            "k",
+            1,
+            "3D model and no slice given: plotting layer K=1 (set slice_axis/slice_index)",
+        )
 
-    def slice_polygons(self, axis: str, index: int) -> tuple[np.ndarray, np.ndarray, tuple[str, str]]:
+    def slice_polygons(
+        self, axis: str, index: int
+    ) -> tuple[np.ndarray, np.ndarray, tuple[str, str]]:
         """Polygons (n, 4, 2) for the cells in a slice, and the global indices of those cells.
 
         axis 'k': x-y map of layer K (corners averaged over the cell top and bottom),
@@ -202,7 +239,9 @@ class Grid:
         nx, ny, nz = self.nx, self.ny, self.nz
         limit = {"i": nx, "j": ny, "k": nz}[axis]
         if not 1 <= index <= limit:
-            raise ToolError(f"slice_index {index} out of range 1..{limit} for axis {axis}")
+            raise ToolError(
+                f"slice_index {index} out of range 1..{limit} for axis {axis}"
+            )
         n = index - 1
         if axis == "k":
             # average over top/bottom -> (ny, 2, nx, 2)
@@ -210,10 +249,16 @@ class Grid:
             order = [(0, 0), (0, 1), (1, 1), (1, 0)]  # (jj, ii)
             px = np.stack([h[:, a, :, b] for a, b in order], axis=-1)  # (ny, nx, 4)
             py = np.stack([v[:, a, :, b] for a, b in order], axis=-1)
-            kk, jg, ig = np.full((ny, nx), n), *np.meshgrid(np.arange(ny), np.arange(nx), indexing="ij")
+            kk, jg, ig = (
+                np.full((ny, nx), n),
+                *np.meshgrid(np.arange(ny), np.arange(nx), indexing="ij"),
+            )
             labels = ("x", "y")
         elif axis == "j":
-            h, v = self.x[:, :, n].mean(axis=2), self.z[:, :, n].mean(axis=2)  # (nz, 2, nx, 2)
+            h, v = (
+                self.x[:, :, n].mean(axis=2),
+                self.z[:, :, n].mean(axis=2),
+            )  # (nz, 2, nx, 2)
             order = [(0, 0), (0, 1), (1, 1), (1, 0)]  # (kk, ii)
             px = np.stack([h[:, a, :, b] for a, b in order], axis=-1)  # (nz, nx, 4)
             py = np.stack([v[:, a, :, b] for a, b in order], axis=-1)
@@ -221,7 +266,10 @@ class Grid:
             jg = np.full_like(kk, n)
             labels = ("x", "depth")
         else:
-            h, v = self.y[..., n, :].mean(axis=-1), self.z[..., n, :].mean(axis=-1)  # (nz, 2, ny, 2)
+            h, v = (
+                self.y[..., n, :].mean(axis=-1),
+                self.z[..., n, :].mean(axis=-1),
+            )  # (nz, 2, ny, 2)
             order = [(0, 0), (0, 1), (1, 1), (1, 0)]  # (kk, jj)
             px = np.stack([h[:, a, :, b] for a, b in order], axis=-1)  # (nz, ny, 4)
             py = np.stack([v[:, a, :, b] for a, b in order], axis=-1)
@@ -241,18 +289,75 @@ UNIT_SYSTEMS = {1: "METRIC", 2: "FIELD", 3: "LAB", 4: "PVT-M"}
 WELL_TYPES = {1: "producer", 2: "oil injector", 3: "water injector", 4: "gas injector"}
 _FRACTION = "fraction"
 CELL_UNITS: dict[str, dict[str, str]] = {
-    "METRIC": {"PRESSURE": "bar", "RS": "sm3/sm3", "RV": "sm3/sm3", "PERMX": "mD", "PERMY": "mD",
-               "PERMZ": "mD", "DEPTH": "m", "DX": "m", "DY": "m", "DZ": "m", "PORV": "rm3",
-               "TEMP": "C", "TRANX": "cP.rm3/day/bar", "TRANY": "cP.rm3/day/bar", "TRANZ": "cP.rm3/day/bar",
-               "PBUB": "bar", "PDEW": "bar", "PCOW": "bar", "PCOG": "bar"},
-    "FIELD": {"PRESSURE": "psia", "RS": "Mscf/stb", "RV": "stb/Mscf", "PERMX": "mD", "PERMY": "mD",
-              "PERMZ": "mD", "DEPTH": "ft", "DX": "ft", "DY": "ft", "DZ": "ft", "PORV": "rb",
-              "TEMP": "F", "TRANX": "cP.rb/day/psi", "TRANY": "cP.rb/day/psi", "TRANZ": "cP.rb/day/psi",
-              "PBUB": "psia", "PDEW": "psia", "PCOW": "psi", "PCOG": "psi"},
-    "LAB": {"PRESSURE": "atm", "RS": "scc/scc", "RV": "scc/scc", "PERMX": "mD", "PERMY": "mD",
-            "PERMZ": "mD", "DEPTH": "cm", "DX": "cm", "DY": "cm", "DZ": "cm", "PORV": "rcc", "TEMP": "C"},
+    "METRIC": {
+        "PRESSURE": "bar",
+        "RS": "sm3/sm3",
+        "RV": "sm3/sm3",
+        "PERMX": "mD",
+        "PERMY": "mD",
+        "PERMZ": "mD",
+        "DEPTH": "m",
+        "DX": "m",
+        "DY": "m",
+        "DZ": "m",
+        "PORV": "rm3",
+        "TEMP": "C",
+        "TRANX": "cP.rm3/day/bar",
+        "TRANY": "cP.rm3/day/bar",
+        "TRANZ": "cP.rm3/day/bar",
+        "PBUB": "bar",
+        "PDEW": "bar",
+        "PCOW": "bar",
+        "PCOG": "bar",
+    },
+    "FIELD": {
+        "PRESSURE": "psia",
+        "RS": "Mscf/stb",
+        "RV": "stb/Mscf",
+        "PERMX": "mD",
+        "PERMY": "mD",
+        "PERMZ": "mD",
+        "DEPTH": "ft",
+        "DX": "ft",
+        "DY": "ft",
+        "DZ": "ft",
+        "PORV": "rb",
+        "TEMP": "F",
+        "TRANX": "cP.rb/day/psi",
+        "TRANY": "cP.rb/day/psi",
+        "TRANZ": "cP.rb/day/psi",
+        "PBUB": "psia",
+        "PDEW": "psia",
+        "PCOW": "psi",
+        "PCOG": "psi",
+    },
+    "LAB": {
+        "PRESSURE": "atm",
+        "RS": "scc/scc",
+        "RV": "scc/scc",
+        "PERMX": "mD",
+        "PERMY": "mD",
+        "PERMZ": "mD",
+        "DEPTH": "cm",
+        "DX": "cm",
+        "DY": "cm",
+        "DZ": "cm",
+        "PORV": "rcc",
+        "TEMP": "C",
+    },
 }
-for _k in ("SWAT", "SGAS", "SOIL", "PORO", "NTG", "SWL", "SWCR", "SGU", "SOWCR", "SSOLVENT"):
+for _k in (
+    "SWAT",
+    "SGAS",
+    "SOIL",
+    "PORO",
+    "NTG",
+    "SWL",
+    "SWCR",
+    "SGU",
+    "SOWCR",
+    "SSOLVENT",
+):
     for _table in CELL_UNITS.values():
         _table[_k] = _FRACTION
 
@@ -266,20 +371,33 @@ class Results:
 
     def __init__(self, base: Path, need_grid: bool = True):
         self.base = base
-        self.files = {s.lstrip("."): str(p) for s in (".EGRID", ".INIT", ".UNRST", ".SMSPEC", ".UNSMRY")
-                      if (p := _file(base, s, required=False))}
+        self.files = {
+            s.lstrip("."): str(p)
+            for s in (".EGRID", ".INIT", ".UNRST", ".SMSPEC", ".UNSMRY")
+            if (p := _file(base, s, required=False))
+        }
         if not self.files:
-            raise ToolError(f"No output files found for case {base} "
-                            f"(looked for {base.name}.EGRID/.INIT/.UNRST/.SMSPEC in {base.parent})")
+            raise ToolError(
+                f"No output files found for case {base} "
+                f"(looked for {base.name}.EGRID/.INIT/.UNRST/.SMSPEC in {base.parent})"
+            )
         self.grid = Grid(_file(base, ".EGRID")) if need_grid else None  # type: ignore[arg-type]
         read = reader()
-        self._init = read.open_file(Path(self.files["INIT"])) if "INIT" in self.files else None
-        self._rst = read.open_restart(Path(self.files["UNRST"])) if "UNRST" in self.files else None
+        self._init = (
+            read.open_file(Path(self.files["INIT"])) if "INIT" in self.files else None
+        )
+        self._rst = (
+            read.open_restart(Path(self.files["UNRST"]))
+            if "UNRST" in self.files
+            else None
+        )
         self.unit_system: str | None = None
         if self._init is not None and "INTEHEAD" in self._init:
             self.unit_system = UNIT_SYSTEMS.get(int(self._init["INTEHEAD"][2]))
         elif self._rst is not None and self.report_steps:
-            self.unit_system = UNIT_SYSTEMS.get(int(self._rst["INTEHEAD", self.report_steps[0]][2]))
+            self.unit_system = UNIT_SYSTEMS.get(
+                int(self._rst["INTEHEAD", self.report_steps[0]][2])
+            )
 
     # -- restart ------------------------------------------------------------
 
@@ -290,14 +408,19 @@ class Results:
     def step_info(self, step: int) -> dict[str, Any]:
         ih = self._rst["INTEHEAD", step]  # type: ignore[index]
         dh = self._rst["DOUBHEAD", step]  # type: ignore[index]
-        return {"report_step": step, "date": dt.date(int(ih[66]), int(ih[65]), int(ih[64])).isoformat(),
-                "day": float(dh[0])}
+        return {
+            "report_step": step,
+            "date": dt.date(int(ih[66]), int(ih[65]), int(ih[64])).isoformat(),
+            "day": float(dh[0]),
+        }
 
     def resolve_step(self, step: int | None) -> int:
         steps = self.report_steps
         if not steps:
-            raise ToolError(f"No restart data (UNRST) for {self.base}; add RPTRST / BASIC=2 to the deck "
-                            f"or use INIT arrays")
+            raise ToolError(
+                f"No restart data (UNRST) for {self.base}; add RPTRST / BASIC=2 to the deck "
+                f"or use INIT arrays"
+            )
         if step is None:
             return steps[-1]
         if step < 0:  # python-style from the end
@@ -305,25 +428,36 @@ class Results:
                 raise ToolError(f"report_step {step} out of range; available: {steps}")
             return steps[step]
         if step not in steps:
-            raise ToolError(f"report_step {step} not in restart file; available: {steps}")
+            raise ToolError(
+                f"report_step {step} not in restart file; available: {steps}"
+            )
         return step
 
     def restart_arrays(self, step: int) -> list[str]:
         nact = self.grid.nactive if self.grid else None
-        return [name for name, _type, size in self._rst.arrays(step)  # type: ignore[union-attr]
-                if nact is None or size == nact]
+        return [
+            name
+            for name, _type, size in self._rst.arrays(step)  # type: ignore[union-attr]
+            if nact is None or size == nact
+        ]
 
     def init_arrays(self) -> list[str]:
         if self._init is None:
             return []
         sizes = {self.grid.nactive, self.grid.nglobal} if self.grid else None
-        return [name for name, _type, size in self._init.arrays if sizes is None or size in sizes]
+        return [
+            name
+            for name, _type, size in self._init.arrays
+            if sizes is None or size in sizes
+        ]
 
     def phases(self, step: int) -> set[str]:
         bits = int(self._rst["INTEHEAD", step][14])  # type: ignore[index]
         return {p for p, b in (("oil", 1), ("water", 2), ("gas", 4)) if bits & b}
 
-    def cell_array(self, name: str, step: int | None) -> tuple[np.ndarray, dict[str, Any]]:
+    def cell_array(
+        self, name: str, step: int | None
+    ) -> tuple[np.ndarray, dict[str, Any]]:
         """Global-size array (NaN in inactive cells) and a description of where it came from.
 
         Restart arrays (at report step `step`, default last) are preferred over INIT arrays;
@@ -344,14 +478,25 @@ class Results:
                     if (sat, rstep) in self._rst:
                         soil -= np.asarray(self._rst[sat, rstep], dtype=float)
                         used.append(sat)
-                meta = {"source": "UNRST (derived: 1 - " + " - ".join(used) + ")", **self.step_info(rstep)}
+                meta = {
+                    "source": "UNRST (derived: 1 - " + " - ".join(used) + ")",
+                    **self.step_info(rstep),
+                }
                 return grid.to_global(soil, name), meta
         if self._init is not None and name in self._init:
             return grid.to_global(self._init[name], name), {"source": "INIT"}
-        available = sorted(set(self.init_arrays())
-                           | (set(self.restart_arrays(self.resolve_step(step))) if self.report_steps else set()))
-        raise ToolError(f"Cell array {name!r} not found in UNRST{'' if step is None else f' step {step}'} "
-                        f"or INIT. Available: {available}")
+        available = sorted(
+            set(self.init_arrays())
+            | (
+                set(self.restart_arrays(self.resolve_step(step)))
+                if self.report_steps
+                else set()
+            )
+        )
+        raise ToolError(
+            f"Cell array {name!r} not found in UNRST{'' if step is None else f' step {step}'} "
+            f"or INIT. Available: {available}"
+        )
 
     def wells(self, step: int) -> list[dict[str, Any]]:
         """Well names and connection cells (1-based i, j, k) at a report step, with the well
@@ -359,23 +504,39 @@ class Results:
         if self._rst is None or ("ZWEL", step) not in self._rst:
             return []
         ih = self._rst["INTEHEAD", step]
-        nwell, ncwmax, niwelz, nzwelz, niconz = (int(ih[n]) for n in (16, 17, 24, 27, 32))
+        nwell, ncwmax, niwelz, nzwelz, niconz = (
+            int(ih[n]) for n in (16, 17, 24, 27, 32)
+        )
         zwel = self._rst["ZWEL", step]
-        icon = np.asarray(self._rst["ICON", step]) if ("ICON", step) in self._rst else np.zeros(0, int)
-        iwel = np.asarray(self._rst["IWEL", step]) if ("IWEL", step) in self._rst else np.zeros(0, int)
+        icon = (
+            np.asarray(self._rst["ICON", step])
+            if ("ICON", step) in self._rst
+            else np.zeros(0, int)
+        )
+        iwel = (
+            np.asarray(self._rst["IWEL", step])
+            if ("IWEL", step) in self._rst
+            else np.zeros(0, int)
+        )
         out = []
         for w in range(nwell):
             conns = []
             for c in range(ncwmax):
                 base = (w * ncwmax + c) * niconz
                 if base + 3 < icon.size and icon[base] > 0:
-                    conns.append([int(icon[base + 1]), int(icon[base + 2]), int(icon[base + 3])])
+                    conns.append(
+                        [int(icon[base + 1]), int(icon[base + 2]), int(icon[base + 3])]
+                    )
             well = {"name": zwel[w * nzwelz].strip(), "connections": conns}
             base = w * niwelz
-            if niwelz > 10 and base + 10 < iwel.size:  # IWEL: 0, 1 head I, J; 6 type; 10 status
-                well.update(type=WELL_TYPES.get(int(iwel[base + 6]), "unknown"),
-                            open=bool(iwel[base + 10] > 0),
-                            head=[int(iwel[base]), int(iwel[base + 1])])
+            if (
+                niwelz > 10 and base + 10 < iwel.size
+            ):  # IWEL: 0, 1 head I, J; 6 type; 10 status
+                well.update(
+                    type=WELL_TYPES.get(int(iwel[base + 6]), "unknown"),
+                    open=bool(iwel[base + 10] > 0),
+                    head=[int(iwel[base]), int(iwel[base + 1])],
+                )
             out.append(well)
         return out
 
@@ -392,10 +553,14 @@ def _summary(base: Path):
         if src is not None:
             return read.open_summary(src)
     if read.name != "opm" and _file(base, ".ESMRY", required=False):
-        raise ToolError(f"{base} has summary output only as ESMRY, which {read.name} cannot read; "
-                        f"run flow so that it writes SMSPEC/UNSMRY, or use \"output_reader\": \"opm\"")
-    raise ToolError(f"No summary output ({'/'.join(s.lstrip('.') for s in read.summary_suffixes)}) "
-                    f"found for {base}")
+        raise ToolError(
+            f"{base} has summary output only as ESMRY, which {read.name} cannot read; "
+            f'run flow so that it writes SMSPEC/UNSMRY, or use "output_reader": "opm"'
+        )
+    raise ToolError(
+        f"No summary output ({'/'.join(s.lstrip('.') for s in read.summary_suffixes)}) "
+        f"found for {base}"
+    )
 
 
 def expand_keys(smry: Any, keys: list[str]) -> list[str]:
@@ -416,25 +581,48 @@ def expand_keys(smry: Any, keys: list[str]) -> list[str]:
         else:
             missing.append(key)
     if missing:
-        close = sorted({k for m in missing for k in available if k.split(":")[0] == m.split(":")[0]})[:30]
-        raise ToolError(f"Summary key(s) not found: {missing}."
-                        + (f" Similar keys: {close}." if close else "")
-                        + " Use output_inventory with summary_pattern to list keys.")
+        close = sorted(
+            {
+                k
+                for m in missing
+                for k in available
+                if k.split(":")[0] == m.split(":")[0]
+            }
+        )[:30]
+        raise ToolError(
+            f"Summary key(s) not found: {missing}."
+            + (f" Similar keys: {close}." if close else "")
+            + " Use output_inventory with summary_pattern to list keys."
+        )
     if not out:
         raise ToolError("No summary keys given")
     return out
 
 
-def summary_series(base: Path, keys: list[str], report_steps_only: bool) -> dict[str, Any]:
+def summary_series(
+    base: Path, keys: list[str], report_steps_only: bool
+) -> dict[str, Any]:
     smry = _summary(base)
     keys = expand_keys(smry, keys)
     start = smry.start_date
     time = np.asarray(smry["TIME", report_steps_only], dtype=float)
-    dates = [(start + dt.timedelta(days=float(d))).isoformat(timespec="seconds") for d in time]
-    vectors = {k: {"unit": smry.units(k), "values": np.asarray(smry[k, report_steps_only], dtype=float)}
-               for k in keys}
-    return {"start_date": start.isoformat(timespec="seconds"), "time_days": time, "dates": dates,
-            "vectors": vectors}
+    dates = [
+        (start + dt.timedelta(days=float(d))).isoformat(timespec="seconds")
+        for d in time
+    ]
+    vectors = {
+        k: {
+            "unit": smry.units(k),
+            "values": np.asarray(smry[k, report_steps_only], dtype=float),
+        }
+        for k in keys
+    }
+    return {
+        "start_date": start.isoformat(timespec="seconds"),
+        "time_days": time,
+        "dates": dates,
+        "vectors": vectors,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +650,12 @@ def _stats(values: np.ndarray) -> dict[str, Any]:
     v = v[~np.isnan(v)]
     if v.size == 0:
         return {"count": 0}
-    return {"count": int(v.size), "min": float(v.min()), "max": float(v.max()), "mean": float(v.mean())}
+    return {
+        "count": int(v.size),
+        "min": float(v.min()),
+        "max": float(v.max()),
+        "mean": float(v.mean()),
+    }
 
 
 def _output_path(path: str, allowed: tuple[str, ...]) -> Path:
@@ -485,12 +678,16 @@ def _write_table(path: Path, columns: dict[str, Any], meta: dict[str, Any]) -> N
             w = csv.writer(fh)
             w.writerow(names)
             for row in zip(*(columns[n] for n in names)):
-                w.writerow(["" if isinstance(v, float) and math.isnan(v) else v for v in row])
+                w.writerow(
+                    ["" if isinstance(v, float) and math.isnan(v) else v for v in row]
+                )
     elif suffix == ".json":
         with open(path, "w") as fh:
             json.dump(_clean({**meta, "columns": columns}), fh)
     elif suffix == ".npz":
-        np.savez_compressed(path, **{n.replace(":", "__"): np.asarray(columns[n]) for n in names})
+        np.savez_compressed(
+            path, **{n.replace(":", "__"): np.asarray(columns[n]) for n in names}
+        )
     else:  # pragma: no cover - guarded by _output_path
         raise ToolError(f"Unsupported output format {suffix}")
 
@@ -500,42 +697,63 @@ def _write_table(path: Path, columns: dict[str, Any], meta: dict[str, Any]) -> N
 # ---------------------------------------------------------------------------
 
 
-def tool_output_inventory(arguments: dict[str, Any], runs: dict[str, Any]) -> dict[str, Any]:
+def tool_output_inventory(
+    arguments: dict[str, Any], runs: dict[str, Any]
+) -> dict[str, Any]:
     base = case_base(arguments, runs)
     res = Results(base, need_grid=_file(base, ".EGRID", required=False) is not None)
-    out: dict[str, Any] = {"case": str(base), "files": res.files, "unit_system": res.unit_system}
+    out: dict[str, Any] = {
+        "case": str(base),
+        "files": res.files,
+        "unit_system": res.unit_system,
+    }
     if res.grid is not None:
         g = res.grid
         flat = [d for d, n in zip("ijk", g.dims) if n == 1]
-        out["grid"] = {"dims": g.dims, "active_cells": g.nactive, "total_cells": g.nglobal,
-                       "length_unit": g.length_unit,
-                       "model_type": "2D" if flat else "3D",
-                       "suggested_plot_slice": dict(zip(("axis", "index", "note"), g.default_slice()))}
+        out["grid"] = {
+            "dims": g.dims,
+            "active_cells": g.nactive,
+            "total_cells": g.nglobal,
+            "length_unit": g.length_unit,
+            "model_type": "2D" if flat else "3D",
+            "suggested_plot_slice": dict(
+                zip(("axis", "index", "note"), g.default_slice())
+            ),
+        }
         out["init_arrays"] = res.init_arrays()
     steps = res.report_steps
     if steps:
         infos = [res.step_info(s) for s in steps]
-        out["restart"] = {"report_steps": infos,
-                          "arrays_last_step": res.restart_arrays(steps[-1]) if res.grid else None,
-                          "wells_last_step": res.wells(steps[-1])}
+        out["restart"] = {
+            "report_steps": infos,
+            "arrays_last_step": res.restart_arrays(steps[-1]) if res.grid else None,
+            "wells_last_step": res.wells(steps[-1]),
+        }
     if "SMSPEC" in res.files:
         smry = _summary(base)
         pattern = arguments.get("summary_pattern")
         keys = sorted(smry.keys(pattern) if pattern else smry.keys())
         time = np.asarray(smry["TIME"], dtype=float)
         limit = int(arguments.get("max_keys", 300))
-        out["summary"] = {"start_date": smry.start_date.isoformat(timespec="seconds"),
-                          "end_day": float(time[-1]) if time.size else None,
-                          "num_timesteps": len(smry),
-                          "num_report_steps": len(smry["TIME", True]),
-                          "num_keys": len(keys), "keys": keys[:limit]}
+        out["summary"] = {
+            "start_date": smry.start_date.isoformat(timespec="seconds"),
+            "end_day": float(time[-1]) if time.size else None,
+            "num_timesteps": len(smry),
+            "num_report_steps": len(smry["TIME", True]),
+            "num_keys": len(keys),
+            "keys": keys[:limit],
+        }
         if len(keys) > limit:
-            out["summary"]["note"] = (f"{len(keys) - limit} more keys not shown; narrow with "
-                                      f"summary_pattern, e.g. 'F*', 'W*:PROD', 'WBHP:*'")
+            out["summary"]["note"] = (
+                f"{len(keys) - limit} more keys not shown; narrow with "
+                f"summary_pattern, e.g. 'F*', 'W*:PROD', 'WBHP:*'"
+            )
     return out
 
 
-def tool_extract_summary(arguments: dict[str, Any], runs: dict[str, Any]) -> dict[str, Any]:
+def tool_extract_summary(
+    arguments: dict[str, Any], runs: dict[str, Any]
+) -> dict[str, Any]:
     base = case_base(arguments, runs)
     keys = arguments.get("keys") or []
     data = summary_series(base, keys, bool(arguments.get("report_steps_only", False)))
@@ -546,16 +764,31 @@ def tool_extract_summary(arguments: dict[str, Any], runs: dict[str, Any]) -> dic
         "num_points": n,
         "keys": list(data["vectors"]),
         "units": {k: v["unit"] for k, v in data["vectors"].items()},
-        "stats": {k: {**_stats(v["values"]), "first": _clean(v["values"][0]) if n else None,
-                      "last": _clean(v["values"][-1]) if n else None}
-                  for k, v in data["vectors"].items()},
+        "stats": {
+            k: {
+                **_stats(v["values"]),
+                "first": _clean(v["values"][0]) if n else None,
+                "last": _clean(v["values"][-1]) if n else None,
+            }
+            for k, v in data["vectors"].items()
+        },
     }
-    columns = {"TIME": data["time_days"], "DATE": data["dates"],
-               **{k: v["values"] for k, v in data["vectors"].items()}}
+    columns = {
+        "TIME": data["time_days"],
+        "DATE": data["dates"],
+        **{k: v["values"] for k, v in data["vectors"].items()},
+    }
     if arguments.get("output_file"):
         path = _output_path(arguments["output_file"], (".csv", ".json", ".npz"))
-        _write_table(path, columns, {"case": str(base), "units": result["units"],
-                                     "start_date": data["start_date"]})
+        _write_table(
+            path,
+            columns,
+            {
+                "case": str(base),
+                "units": result["units"],
+                "start_date": data["start_date"],
+            },
+        )
         result["output_file"] = str(path)
     total = n * (len(columns) - 1)
     max_inline = int(arguments.get("max_inline_values", DEFAULT_MAX_INLINE_VALUES))
@@ -564,10 +797,14 @@ def tool_extract_summary(arguments: dict[str, Any], runs: dict[str, Any]) -> dic
         result["dates"] = data["dates"]
         result["values"] = {k: _clean(v["values"]) for k, v in data["vectors"].items()}
     elif "output_file" not in result:
-        raise ToolError(f"{total} values exceed max_inline_values={max_inline}; pass output_file "
-                        f"(.csv/.json/.npz), fewer keys, or report_steps_only=true")
+        raise ToolError(
+            f"{total} values exceed max_inline_values={max_inline}; pass output_file "
+            f"(.csv/.json/.npz), fewer keys, or report_steps_only=true"
+        )
     else:
-        result["note"] = "Values written to output_file only (too many to return inline)."
+        result["note"] = (
+            "Values written to output_file only (too many to return inline)."
+        )
     return result
 
 
@@ -606,8 +843,12 @@ def _select_cells(grid: Grid, arguments: dict[str, Any]) -> np.ndarray:
         i1, i2, j1, j2, k1, k2 = (int(v) for v in box)
         if not (1 <= i1 <= i2 <= nx and 1 <= j1 <= j2 <= ny and 1 <= k1 <= k2 <= nz):
             raise ToolError(f"box {box} invalid for grid {grid.dims}")
-        k, j, i = np.meshgrid(np.arange(k1 - 1, k2), np.arange(j1 - 1, j2), np.arange(i1 - 1, i2),
-                              indexing="ij")
+        k, j, i = np.meshgrid(
+            np.arange(k1 - 1, k2),
+            np.arange(j1 - 1, j2),
+            np.arange(i1 - 1, i2),
+            indexing="ij",
+        )
         idx = (i + nx * (j + ny * k)).reshape(-1)
         if not arguments.get("include_inactive", False):
             idx = idx[grid.actnum[idx]]
@@ -615,14 +856,18 @@ def _select_cells(grid: Grid, arguments: dict[str, Any]) -> np.ndarray:
     return np.flatnonzero(grid.actnum)
 
 
-def tool_extract_cell_data(arguments: dict[str, Any], runs: dict[str, Any]) -> dict[str, Any]:
+def tool_extract_cell_data(
+    arguments: dict[str, Any], runs: dict[str, Any]
+) -> dict[str, Any]:
     base = case_base(arguments, runs)
     res = Results(base)
     grid = res.grid
     assert grid is not None
     names = [n.upper() for n in (arguments.get("arrays") or [])]
     if not names:
-        raise ToolError("arrays is required, e.g. [\"PRESSURE\", \"SWAT\"] (see output_inventory)")
+        raise ToolError(
+            'arrays is required, e.g. ["PRESSURE", "SWAT"] (see output_inventory)'
+        )
     steps_arg = arguments.get("report_steps")
     if steps_arg == "all" or steps_arg == ["all"]:
         steps: list[int | None] = list(res.report_steps) or [None]
@@ -634,7 +879,9 @@ def tool_extract_cell_data(arguments: dict[str, Any], runs: dict[str, Any]) -> d
     idx = _select_cells(grid, arguments)
     nx, ny = grid.nx, grid.ny
     columns: dict[str, Any] = {
-        "I": idx % nx + 1, "J": (idx // nx) % ny + 1, "K": idx // (nx * ny) + 1,
+        "I": idx % nx + 1,
+        "J": (idx // nx) % ny + 1,
+        "K": idx // (nx * ny) + 1,
         "ACTIVE_INDEX": grid.active_index[idx],
     }
     if arguments.get("include_coordinates", True):
@@ -647,25 +894,43 @@ def tool_extract_cell_data(arguments: dict[str, Any], runs: dict[str, Any]) -> d
     for step in steps:
         for name in names:
             values, meta = res.cell_array(name, step)
-            col = f"{name}@{meta['report_step']}" if multi and "report_step" in meta else name
+            col = (
+                f"{name}@{meta['report_step']}"
+                if multi and "report_step" in meta
+                else name
+            )
             columns[col] = values[idx]
             arrays_meta[col] = {**meta, "unit": cell_unit(name, res.unit_system)}
             stats[col] = _stats(values[idx])
 
-    result: dict[str, Any] = {"case": str(base), "grid_dims": grid.dims, "unit_system": res.unit_system,
-                              "num_cells": int(idx.size), "arrays": arrays_meta, "stats": stats}
+    result: dict[str, Any] = {
+        "case": str(base),
+        "grid_dims": grid.dims,
+        "unit_system": res.unit_system,
+        "num_cells": int(idx.size),
+        "arrays": arrays_meta,
+        "stats": stats,
+    }
     if arguments.get("output_file"):
         path = _output_path(arguments["output_file"], (".csv", ".json", ".npz"))
-        _write_table(path, columns, {"case": str(base), "grid_dims": grid.dims, "arrays": arrays_meta})
+        _write_table(
+            path,
+            columns,
+            {"case": str(base), "grid_dims": grid.dims, "arrays": arrays_meta},
+        )
         result["output_file"] = str(path)
     total = int(idx.size) * len(columns)
     max_inline = int(arguments.get("max_inline_values", DEFAULT_MAX_INLINE_VALUES))
     if total <= max_inline:
         result["columns"] = list(columns)
-        result["rows"] = [list(r) for r in zip(*(_clean(np.asarray(c)) for c in columns.values()))]
+        result["rows"] = [
+            list(r) for r in zip(*(_clean(np.asarray(c)) for c in columns.values()))
+        ]
     elif "output_file" not in result:
-        raise ToolError(f"{idx.size} cells x {len(columns)} columns exceed max_inline_values={max_inline}; "
-                        f"pass output_file (.csv/.json/.npz) or select fewer cells (cells, box, slice_axis)")
+        raise ToolError(
+            f"{idx.size} cells x {len(columns)} columns exceed max_inline_values={max_inline}; "
+            f"pass output_file (.csv/.json/.npz) or select fewer cells (cells, box, slice_axis)"
+        )
     else:
         result["note"] = "Rows written to output_file only (too many to return inline)."
     return result
@@ -680,10 +945,13 @@ def _figure(width: float, height: float):
     try:
         import matplotlib  # noqa: PLC0415
     except ImportError as exc:
-        raise ToolError(f"matplotlib is not installed in this server's Python ({sys.executable}), "
-                        f"so plots cannot be drawn: `pip install matplotlib`.") from exc
+        raise ToolError(
+            f"matplotlib is not installed in this server's Python ({sys.executable}), "
+            f"so plots cannot be drawn: `pip install matplotlib`."
+        ) from exc
     matplotlib.use("Agg", force=False)
     from matplotlib.figure import Figure  # noqa: PLC0415
+
     return Figure(figsize=(width, height), dpi=110, layout="constrained")
 
 
@@ -695,7 +963,9 @@ def _save(fig: Any, path: Path) -> bytes:
     return data
 
 
-def tool_plot_cell_property(arguments: dict[str, Any], runs: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
+def tool_plot_cell_property(
+    arguments: dict[str, Any], runs: dict[str, Any]
+) -> tuple[dict[str, Any], bytes]:
     from matplotlib.collections import PolyCollection  # noqa: PLC0415
 
     base = case_base(arguments, runs)
@@ -704,7 +974,9 @@ def tool_plot_cell_property(arguments: dict[str, Any], runs: dict[str, Any]) -> 
     assert grid is not None
     name = str(arguments.get("array") or "").upper()
     if not name:
-        raise ToolError("array is required, e.g. \"PRESSURE\" or \"PORO\" (see output_inventory)")
+        raise ToolError(
+            'array is required, e.g. "PRESSURE" or "PORO" (see output_inventory)'
+        )
     axis = arguments.get("slice_axis")
     note = None
     if axis is None:
@@ -734,6 +1006,7 @@ def tool_plot_cell_property(arguments: dict[str, Any], runs: dict[str, Any]) -> 
     norm = None
     if arguments.get("log_scale"):
         from matplotlib.colors import LogNorm  # noqa: PLC0415
+
         pos = vals[vals > 0]
         if pos.size == 0:
             raise ToolError("log_scale needs positive values")
@@ -746,9 +1019,15 @@ def tool_plot_cell_property(arguments: dict[str, Any], runs: dict[str, Any]) -> 
     width = float(arguments.get("width_inches") or 9.0)
     fig = _figure(width, max(2.5, min(width * 1.2, width * ratio + 1.2)))
     ax = fig.add_subplot()
-    pc = PolyCollection(polys, array=vals, cmap=arguments.get("colormap") or "viridis",
-                        edgecolors="k" if arguments.get("show_grid", True) and len(vals) <= 20000 else "face",
-                        linewidths=0.15)
+    pc = PolyCollection(
+        polys,
+        array=vals,
+        cmap=arguments.get("colormap") or "viridis",
+        edgecolors="k"
+        if arguments.get("show_grid", True) and len(vals) <= 20000
+        else "face",
+        linewidths=0.15,
+    )
     if norm is not None:
         pc.set_norm(norm)
     else:
@@ -765,8 +1044,16 @@ def tool_plot_cell_property(arguments: dict[str, Any], runs: dict[str, Any]) -> 
     ax.set_ylabel(f"{vlabel} [{lu}]")
     cbar = fig.colorbar(pc, ax=ax, shrink=0.9)
     cbar.set_label(f"{name}" + (f" [{unit}]" if unit else ""))
-    when = f"step {meta['report_step']}, {meta['date']} (day {meta['day']:g})" if "report_step" in meta else "INIT"
-    ax.set_title(arguments.get("title") or f"{base.name}: {name}, {axis.upper()}={index}, {when}", fontsize=10)
+    when = (
+        f"step {meta['report_step']}, {meta['date']} (day {meta['day']:g})"
+        if "report_step" in meta
+        else "INIT"
+    )
+    ax.set_title(
+        arguments.get("title")
+        or f"{base.name}: {name}, {axis.upper()}={index}, {when}",
+        fontsize=10,
+    )
 
     # Well connections that fall in this slice.
     wells_drawn = []
@@ -779,12 +1066,32 @@ def tool_plot_cell_property(arguments: dict[str, Any], runs: dict[str, Any]) -> 
             pts = [c for c in well["connections"] if c[pos] == index]
             if not pts:
                 continue
-            g = np.array([(c[0] - 1) + grid.nx * ((c[1] - 1) + grid.ny * (c[2] - 1)) for c in pts])
+            g = np.array(
+                [
+                    (c[0] - 1) + grid.nx * ((c[1] - 1) + grid.ny * (c[2] - 1))
+                    for c in pts
+                ]
+            )
             many = len(g) > 4
-            ax.plot(hcoord[g], vcoord[g], "-o" if many else "o", color="red", lw=1.0,
-                    ms=3 if many else 6, mfc="white", mec="red", mew=1.2)
-            ax.annotate(well["name"], (hcoord[g[0]], vcoord[g[0]]), xytext=(4, 4),
-                        textcoords="offset points", fontsize=8, color="red")
+            ax.plot(
+                hcoord[g],
+                vcoord[g],
+                "-o" if many else "o",
+                color="red",
+                lw=1.0,
+                ms=3 if many else 6,
+                mfc="white",
+                mec="red",
+                mew=1.2,
+            )
+            ax.annotate(
+                well["name"],
+                (hcoord[g[0]], vcoord[g[0]]),
+                xytext=(4, 4),
+                textcoords="offset points",
+                fontsize=8,
+                color="red",
+            )
             wells_drawn.append(well["name"])
 
     if arguments.get("output_file"):
@@ -793,17 +1100,27 @@ def tool_plot_cell_property(arguments: dict[str, Any], runs: dict[str, Any]) -> 
         tag = f"_{meta['report_step']}" if "report_step" in meta else "_INIT"
         path = base.parent / f"{base.name}_{name}{tag}_{axis.upper()}{index}.png"
     png = _save(fig, path)
-    result = {"case": str(base), "image_file": str(path), "array": name, **meta,
-              "unit": unit, "slice": {"axis": axis, "index": index, "plane": f"{hlabel}-{vlabel}"},
-              "grid_dims": grid.dims, "cells_plotted": int(vals.size),
-              "value_range": [float(np.min(vals)), float(np.max(vals))],
-              "color_range": [vmin, vmax], "wells_shown": wells_drawn}
+    result = {
+        "case": str(base),
+        "image_file": str(path),
+        "array": name,
+        **meta,
+        "unit": unit,
+        "slice": {"axis": axis, "index": index, "plane": f"{hlabel}-{vlabel}"},
+        "grid_dims": grid.dims,
+        "cells_plotted": int(vals.size),
+        "value_range": [float(np.min(vals)), float(np.max(vals))],
+        "color_range": [vmin, vmax],
+        "wells_shown": wells_drawn,
+    }
     if note:
         result["note"] = note
     return result, png
 
 
-def tool_plot_summary(arguments: dict[str, Any], runs: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
+def tool_plot_summary(
+    arguments: dict[str, Any], runs: dict[str, Any]
+) -> tuple[dict[str, Any], bytes]:
     base = case_base(arguments, runs)
     keys = arguments.get("keys") or []
     data = summary_series(base, keys, bool(arguments.get("report_steps_only", False)))
@@ -835,7 +1152,11 @@ def tool_plot_summary(arguments: dict[str, Any], runs: dict[str, Any]) -> tuple[
         safe = "_".join(k.replace(":", "-") for k in list(data["vectors"])[:4])
         path = base.parent / f"{base.name}_summary_{safe}.png"
     png = _save(fig, path)
-    return {"case": str(base), "image_file": str(path), "keys": list(data["vectors"]),
-            "units": {k: v["unit"] for k, v in data["vectors"].items()},
-            "num_points": len(data["time_days"]),
-            "last_values": {k: _clean(v["values"][-1]) for k, v in data["vectors"].items()}}, png
+    return {
+        "case": str(base),
+        "image_file": str(path),
+        "keys": list(data["vectors"]),
+        "units": {k: v["unit"] for k, v in data["vectors"].items()},
+        "num_points": len(data["time_days"]),
+        "last_values": {k: _clean(v["values"][-1]) for k, v in data["vectors"].items()},
+    }, png

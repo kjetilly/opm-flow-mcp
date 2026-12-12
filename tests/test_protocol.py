@@ -39,9 +39,15 @@ class Wire:
 
     def __init__(self, log_file: Path) -> None:
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "opm_flow_mcp"], cwd=ROOT, text=True, encoding="utf-8",
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={**os.environ, "OPM_MCP_LOG_FILE": str(log_file)})
+            [sys.executable, "-m", "opm_flow_mcp"],
+            cwd=ROOT,
+            text=True,
+            encoding="utf-8",
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, "OPM_MCP_LOG_FILE": str(log_file)},
+        )
         self.lines: queue.Queue[str] = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.last_id = 0
@@ -56,9 +62,18 @@ class Wire:
         self.proc.stdin.write(json.dumps(message) + "\n")
         self.proc.stdin.flush()
 
-    def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def request(
+        self, method: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         self.last_id += 1
-        self.send({"jsonrpc": "2.0", "id": self.last_id, "method": method, "params": params or {}})
+        self.send(
+            {
+                "jsonrpc": "2.0",
+                "id": self.last_id,
+                "method": method,
+                "params": params or {},
+            }
+        )
         reply = json.loads(self.lines.get(timeout=60))
         assert reply["id"] == self.last_id, reply
         return reply
@@ -88,24 +103,43 @@ def test_modern_connection_opens_with_discover(wire: Wire) -> None:
     assert result["resultType"] == "complete"
     assert MODERN in result["supportedVersions"]
     assert result["_meta"][SERVER_INFO_KEY] == {"name": "opm-flow", "version": "1.0.0"}
-    assert result["instructions"].startswith("Tools for validating and running OPM Flow")
+    assert result["instructions"].startswith(
+        "Tools for validating and running OPM Flow"
+    )
     assert result["ttlMs"] >= 0 and result["cacheScope"] in ("public", "private")
     # Only what the server offers: tools, which never change while it runs, and the tasks extension.
-    assert result["capabilities"] == {"tools": {"listChanged": False},
-                                      "extensions": {"io.modelcontextprotocol/tasks": {}}}
+    assert result["capabilities"] == {
+        "tools": {"listChanged": False},
+        "extensions": {"io.modelcontextprotocol/tasks": {}},
+    }
 
     # No handshake: the next request is served straight away, from its own envelope.
     tools = wire.request("tools/list", enveloped())["result"]
-    assert tools["resultType"] == "complete" and "validate_deck" in {t["name"] for t in tools["tools"]}
+    assert tools["resultType"] == "complete" and "validate_deck" in {
+        t["name"] for t in tools["tools"]
+    }
 
     # Features that are not offered, and methods the revision removed, are unknown methods.
-    for method, params in (("prompts/list", {}), ("resources/list", {}), ("ping", {}),
-                           ("subscriptions/listen", {"notifications": {"toolsListChanged": True}})):
-        assert wire.request(method, enveloped(**params))["error"]["code"] == METHOD_NOT_FOUND, method
+    for method, params in (
+        ("prompts/list", {}),
+        ("resources/list", {}),
+        ("ping", {}),
+        ("subscriptions/listen", {"notifications": {"toolsListChanged": True}}),
+    ):
+        assert (
+            wire.request(method, enveloped(**params))["error"]["code"]
+            == METHOD_NOT_FOUND
+        ), method
 
     # The connection is now a 2026-07-28 one: the old handshake is refused, naming what is served.
-    error = wire.request("initialize", {"protocolVersion": LEGACY, "capabilities": {},
-                                        "clientInfo": {"name": "test_protocol", "version": "0"}})["error"]
+    error = wire.request(
+        "initialize",
+        {
+            "protocolVersion": LEGACY,
+            "capabilities": {},
+            "clientInfo": {"name": "test_protocol", "version": "0"},
+        },
+    )["error"]
     assert error["code"] == UNSUPPORTED_PROTOCOL_VERSION
     assert error["data"] == {"supported": [MODERN], "requested": LEGACY}
 
@@ -127,10 +161,18 @@ def test_incomplete_envelope_is_refused(wire: Wire) -> None:
 def test_legacy_handshake(wire: Wire) -> None:
     # initialize selects the handshake era even when the client proposes 2026-07-28, which has no
     # initialize; the server answers with the newest handshake revision.
-    result = wire.request("initialize", {"protocolVersion": MODERN, "capabilities": {},
-                                         "clientInfo": {"name": "test_protocol", "version": "0"}})["result"]
+    result = wire.request(
+        "initialize",
+        {
+            "protocolVersion": MODERN,
+            "capabilities": {},
+            "clientInfo": {"name": "test_protocol", "version": "0"},
+        },
+    )["result"]
     assert result["protocolVersion"] == LEGACY
     assert result["serverInfo"] == {"name": "opm-flow", "version": "1.0.0"}
     assert result["capabilities"] == {"tools": {"listChanged": False}}
     wire.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-    assert "validate_deck" in {t["name"] for t in wire.request("tools/list")["result"]["tools"]}
+    assert "validate_deck" in {
+        t["name"] for t in wire.request("tools/list")["result"]["tools"]
+    }

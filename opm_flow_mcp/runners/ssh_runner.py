@@ -11,7 +11,14 @@ from .command_error import CommandError
 
 # Characters that the remote login shell (possibly csh) cannot carry inside quotes, and how bash
 # spells them inside $'...'.
-_ANSI_C_ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t", "!": "\\x21"}
+_ANSI_C_ESCAPES = {
+    "\\": "\\\\",
+    "'": "\\'",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+    "!": "\\x21",
+}
 
 
 def bash_quote(word: str) -> str:
@@ -58,15 +65,26 @@ class SshRunner:
 
     DEFAULT_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
 
-    def __init__(self, runner: Callable[..., subprocess.CompletedProcess[str]], hostname: str, *,
-                 username: str | None = None, ssh_command: str = "ssh", ssh_options: list[str] | None = None,
-                 ssh_config: str | None = None, shell_init: str | None = None, login_shell: bool = True,
-                 python: str = "python3") -> None:
+    def __init__(
+        self,
+        runner: Callable[..., subprocess.CompletedProcess[str]],
+        hostname: str,
+        *,
+        username: str | None = None,
+        ssh_command: str = "ssh",
+        ssh_options: list[str] | None = None,
+        ssh_config: str | None = None,
+        shell_init: str | None = None,
+        login_shell: bool = True,
+        python: str = "python3",
+    ) -> None:
         self._run = runner
         self.hostname = hostname
         self.username = None if "@" in hostname else username
         self.ssh_command = ssh_command
-        self.ssh_options = list(self.DEFAULT_OPTIONS if ssh_options is None else ssh_options)
+        self.ssh_options = list(
+            self.DEFAULT_OPTIONS if ssh_options is None else ssh_options
+        )
         self.ssh_config = ssh_config
         self.shell_init = shell_init
         self.login_shell = login_shell
@@ -100,27 +118,45 @@ class SshRunner:
 
     def hint(self, returncode: int) -> str:
         if returncode == 255:
-            config = (f", or a problem with the ssh configuration file {self.ssh_config} (used instead of "
-                      "~/.ssh/config)" if self.ssh_config else "")
-            return (f" Return code 255 comes from ssh itself: the connection to {self.target!r} failed "
-                    f"(host unreachable, unknown host name, wrong user name, or key-based login not set "
-                    f"up{config}; password prompts are disabled with BatchMode=yes). See stderr below.")
+            config = (
+                f", or a problem with the ssh configuration file {self.ssh_config} (used instead of "
+                "~/.ssh/config)"
+                if self.ssh_config
+                else ""
+            )
+            return (
+                f" Return code 255 comes from ssh itself: the connection to {self.target!r} failed "
+                f"(host unreachable, unknown host name, wrong user name, or key-based login not set "
+                f"up{config}; password prompts are disabled with BatchMode=yes). See stderr below."
+            )
         if returncode == 127:
-            return (f" Return code 127 means the remote shell on {self.hostname!r} did not find the command. "
-                    + ("The command ran in a bash login shell (bash -lc), so it is not on the PATH that "
-                       "bash's login files set up (or bash itself is missing on the host); give full paths "
-                       "in the configuration or load it with shell_init (e.g. \"module load lsf\")."
-                       if self.login_shell else
-                       "Non-interactive ssh sessions often have a shorter PATH; set login_shell to true, "
-                       "give full paths in the configuration, or set shell_init."))
+            return (
+                f" Return code 127 means the remote shell on {self.hostname!r} did not find the command. "
+                + (
+                    "The command ran in a bash login shell (bash -lc), so it is not on the PATH that "
+                    "bash's login files set up (or bash itself is missing on the host); give full paths "
+                    'in the configuration or load it with shell_init (e.g. "module load lsf").'
+                    if self.login_shell
+                    else "Non-interactive ssh sessions often have a shorter PATH; set login_shell to true, "
+                    "give full paths in the configuration, or set shell_init."
+                )
+            )
         return ""
 
-    def __call__(self, cmd: list[str], *, check: bool = True, what: str | None = None,
-                 **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def __call__(
+        self,
+        cmd: list[str],
+        *,
+        check: bool = True,
+        what: str | None = None,
+        **kwargs: Any,
+    ) -> subprocess.CompletedProcess[str]:
         what = f"{what or f'run {cmd[0]}'} on {self.hostname}"
         result = self._run(self.wrap(cmd), check=False, what=what, **kwargs)
         if check and result.returncode != 0:
             raise CommandError.from_result(
                 f"Could not {what}: the remote command {str(cmd[0])!r} exited with return code "
-                f"{result.returncode} ({self.where})." + self.hint(result.returncode), result)
+                f"{result.returncode} ({self.where})." + self.hint(result.returncode),
+                result,
+            )
         return result

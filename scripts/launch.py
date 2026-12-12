@@ -67,8 +67,10 @@ BUNDLED_PACKAGES = ROOT / "site-packages"
 # Runs the server on the bundled packages. The interpreter starts with -S, so neither its own
 # site-packages nor the user's are on the path; site.addsitedir adds the bundle's (and runs its
 # .pth files). -P keeps the current directory off the path.
-BUNDLE_BOOT = ("import runpy, site, sys; site.addsitedir(sys.argv.pop(1)); "
-               "runpy.run_module('opm_flow_mcp', run_name='__main__', alter_sys=True)")
+BUNDLE_BOOT = (
+    "import runpy, site, sys; site.addsitedir(sys.argv.pop(1)); "
+    "runpy.run_module('opm_flow_mcp', run_name='__main__', alter_sys=True)"
+)
 MACHINE_ALIASES = {"amd64": "x86_64", "x64": "x86_64", "aarch64": "arm64"}
 
 quiet = False
@@ -111,8 +113,10 @@ def data_dir(argument: str | None) -> Path:
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        fail(f"cannot create the data directory {path}: {exc}. Choose another with --data-dir "
-             f"or OPM_MCP_DATA_DIR.")
+        fail(
+            f"cannot create the data directory {path}: {exc}. Choose another with --data-dir "
+            f"or OPM_MCP_DATA_DIR."
+        )
     return path
 
 
@@ -128,14 +132,16 @@ def reader_requirements(reader: str) -> Path | None:
 
 
 def reader_from_config(config: object) -> str:
-    """"output_reader" of a configuration (the parsed JSON). Raises ValueError if it is not one
+    """ "output_reader" of a configuration (the parsed JSON). Raises ValueError if it is not one
     of OUTPUT_READERS."""
     if not isinstance(config, dict):
         raise ValueError("the top level is not a JSON object")
     reader = config.get("output_reader", DEFAULT_OUTPUT_READER)
     if reader not in OUTPUT_READERS:
-        raise ValueError(f"\"output_reader\" is {reader!r}; it must be one of "
-                         f"{', '.join(repr(r) for r in OUTPUT_READERS)}")
+        raise ValueError(
+            f'"output_reader" is {reader!r}; it must be one of '
+            f"{', '.join(repr(r) for r in OUTPUT_READERS)}"
+        )
     return reader
 
 
@@ -162,23 +168,32 @@ def configured_reader(argument: str | None, data: Path) -> str:
     try:
         return reader_from_config(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as exc:
-        warn(f"cannot take the output reader from the configuration file {path} ({exc}); "
-             f"installing the packages for the default, {DEFAULT_OUTPUT_READER!r}")
+        warn(
+            f"cannot take the output reader from the configuration file {path} ({exc}); "
+            f"installing the packages for the default, {DEFAULT_OUTPUT_READER!r}"
+        )
         return DEFAULT_OUTPUT_READER
 
 
 def wanted_stamp(reader: str) -> str:
     optional = reader_requirements(reader)
-    contents = REQUIREMENTS.read_bytes() + b"\0" + (optional.read_bytes() if optional else b"")
+    contents = (
+        REQUIREMENTS.read_bytes() + b"\0" + (optional.read_bytes() if optional else b"")
+    )
     digest = hashlib.sha256(contents).hexdigest()
-    return (f"python {sys.version_info.major}.{sys.version_info.minor} output_reader {reader} "
-            f"requirements {digest}\n")
+    return (
+        f"python {sys.version_info.major}.{sys.version_info.minor} output_reader {reader} "
+        f"requirements {digest}\n"
+    )
 
 
 def is_installed(data: Path, reader: str) -> bool:
     stamp = data / "venv.stamp"
-    return (venv_python(data / "venv").is_file() and stamp.is_file()
-            and stamp.read_text() == wanted_stamp(reader))
+    return (
+        venv_python(data / "venv").is_file()
+        and stamp.is_file()
+        and stamp.read_text() == wanted_stamp(reader)
+    )
 
 
 class Lock:
@@ -205,7 +220,9 @@ class Lock:
                     self.path.unlink(missing_ok=True)
                     continue
                 if not waited:
-                    say("another process is installing the dependencies, waiting for it ...")
+                    say(
+                        "another process is installing the dependencies, waiting for it ..."
+                    )
                     waited = True
                 time.sleep(0.5)
 
@@ -218,8 +235,14 @@ def run_logged(cmd: list[str], log: Path, what: str, check: bool = True) -> int:
     with log.open("a") as out:
         out.write(f"\n$ {' '.join(cmd)}\n")
         out.flush()
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors="replace")
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
         tail: list[str] = []
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -231,7 +254,9 @@ def run_logged(cmd: list[str], log: Path, what: str, check: bool = True) -> int:
     if rc != 0 and check:
         if quiet:
             sys.stderr.write("".join(tail))
-        fail(f"{what} failed with exit code {rc}. Command: {' '.join(cmd)}. Full output: {log}")
+        fail(
+            f"{what} failed with exit code {rc}. Command: {' '.join(cmd)}. Full output: {log}"
+        )
     return rc
 
 
@@ -254,30 +279,74 @@ def install(data: Path, reader: str, force: bool = False) -> None:
             return
         stamp.unlink(missing_ok=True)
         say(f"creating virtual environment in {venv} (Python {sys.version.split()[0]})")
-        log.write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S')} installing with {sys.executable}\n")
-        run_logged([sys.executable, "-m", "venv", "--clear", str(venv)], log,
-                   "Creating the virtual environment (on Debian/Ubuntu, install python3-venv)")
+        log.write_text(
+            f"{time.strftime('%Y-%m-%d %H:%M:%S')} installing with {sys.executable}\n"
+        )
+        run_logged(
+            [sys.executable, "-m", "venv", "--clear", str(venv)],
+            log,
+            "Creating the virtual environment (on Debian/Ubuntu, install python3-venv)",
+        )
         python = str(venv_python(venv))
         say(f"installing {REQUIREMENTS.name} with pip (log: {log})")
-        run_logged([python, "-m", "pip", "install", "--disable-pip-version-check",
-                    "--upgrade", "pip"], log, "Upgrading pip")
-        run_logged([python, "-m", "pip", "install", "--disable-pip-version-check",
-                    "-r", str(REQUIREMENTS)], log, "pip install -r requirements.txt")
+        run_logged(
+            [
+                python,
+                "-m",
+                "pip",
+                "install",
+                "--disable-pip-version-check",
+                "--upgrade",
+                "pip",
+            ],
+            log,
+            "Upgrading pip",
+        )
+        run_logged(
+            [
+                python,
+                "-m",
+                "pip",
+                "install",
+                "--disable-pip-version-check",
+                "-r",
+                str(REQUIREMENTS),
+            ],
+            log,
+            "pip install -r requirements.txt",
+        )
         optional = optional_requirements(reader)
         if not OUTPUT_TOOLS.is_dir():
             say("this plugin has no output tools: no packages to install for them")
         elif not optional:
-            say(f"output_reader is {reader!r}: no packages for the output tools to install")
+            say(
+                f"output_reader is {reader!r}: no packages for the output tools to install"
+            )
         else:
-            say(f"installing the packages of the output reader {reader!r}: {' '.join(optional)}")
+            say(
+                f"installing the packages of the output reader {reader!r}: {' '.join(optional)}"
+            )
             # One pip command: pip installs nothing unless it can install all of them.
-            rc = run_logged([python, "-m", "pip", "install", "--disable-pip-version-check",
-                             *optional], log, f"pip install {' '.join(optional)}", check=False)
+            rc = run_logged(
+                [
+                    python,
+                    "-m",
+                    "pip",
+                    "install",
+                    "--disable-pip-version-check",
+                    *optional,
+                ],
+                log,
+                f"pip install {' '.join(optional)}",
+                check=False,
+            )
             if rc != 0:
-                message = (f"WARNING: the optional packages {', '.join(optional)} could not be "
-                           f"installed for Python {sys.version.split()[0]} (pip exit code {rc}), "
-                           f"so none of them is; the server will not offer the output tools that "
-                           f"need them. Details: {log}")
+                message = (
+                    f"WARNING: the optional packages {', '.join(optional)} could not be "
+                    f"installed for Python {sys.version.split()[0]} (pip exit code {rc}), "
+                    f"so none of them is; the server will not offer the output tools that "
+                    f"need them. Details: {log}"
+                )
                 with log.open("a") as out:
                     out.write(message + "\n")
                 say(message)
@@ -288,21 +357,26 @@ def install(data: Path, reader: str, force: bool = False) -> None:
 def fingerprint() -> dict[str, str]:
     """What compiled packages depend on: the Python version and ABI (EXT_SUFFIX, for example
     .cpython-313-darwin.so or .cp313-win_amd64.pyd) and the processor."""
-    return {"python": f"{sys.version_info[0]}.{sys.version_info[1]}",
-            "version": sys.version.split()[0],
-            "ext_suffix": sysconfig.get_config_var("EXT_SUFFIX") or "",
-            "platform": sys.platform,
-            "machine": platform.machine(),
-            "executable": sys.executable}
+    return {
+        "python": f"{sys.version_info[0]}.{sys.version_info[1]}",
+        "version": sys.version.split()[0],
+        "ext_suffix": sysconfig.get_config_var("EXT_SUFFIX") or "",
+        "platform": sys.platform,
+        "machine": platform.machine(),
+        "executable": sys.executable,
+    }
 
 
 def same_machine(a: str, b: str) -> bool:
-    return MACHINE_ALIASES.get(a.lower(), a.lower()) == MACHINE_ALIASES.get(b.lower(), b.lower())
+    return MACHINE_ALIASES.get(a.lower(), a.lower()) == MACHINE_ALIASES.get(
+        b.lower(), b.lower()
+    )
 
 
 def fits(bundle: dict, interpreter: dict) -> bool:
-    return (interpreter.get("ext_suffix") == bundle["ext_suffix"]
-            and same_machine(interpreter.get("machine", ""), bundle["machine"]))
+    return interpreter.get("ext_suffix") == bundle["ext_suffix"] and same_machine(
+        interpreter.get("machine", ""), bundle["machine"]
+    )
 
 
 def read_manifest() -> dict | None:
@@ -327,7 +401,9 @@ def read_bundle(manifest: dict | None) -> dict | None:
         return None
     for key in ("python", "ext_suffix", "machine"):
         if not isinstance(manifest.get(key), str):
-            warn(f"ignoring the bundled packages: {key!r} in {BUNDLE_MANIFEST} is not a string")
+            warn(
+                f"ignoring the bundled packages: {key!r} in {BUNDLE_MANIFEST} is not a string"
+            )
             return None
     return manifest
 
@@ -350,8 +426,13 @@ def restore_executables(bundle: dict) -> None:
 def fingerprint_of(command: list[str]) -> dict | None:
     """The fingerprint of another interpreter (this script run with it), or None if it fails."""
     try:
-        out = subprocess.run([*command, str(Path(__file__).resolve()), "--fingerprint"],
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        out = subprocess.run(
+            [*command, str(Path(__file__).resolve()), "--fingerprint"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
         return json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -383,21 +464,25 @@ def bundle_reader(bundle: dict) -> str:
 
 
 def reader_mismatch_warning(bundle: dict, reader: str) -> str:
-    return (f"the packages bundled with this plugin read the output files with "
-            f"{bundle_reader(bundle)!r}, but the configuration file asks for {reader!r} "
-            f"(\"output_reader\"). Falling back to installing the dependencies with pip, which "
-            f"needs network access. To use the bundled packages, set \"output_reader\" to "
-            f"{bundle_reader(bundle)!r}, or build the plugin with this configuration file.")
+    return (
+        f"the packages bundled with this plugin read the output files with "
+        f"{bundle_reader(bundle)!r}, but the configuration file asks for {reader!r} "
+        f'("output_reader"). Falling back to installing the dependencies with pip, which '
+        f'needs network access. To use the bundled packages, set "output_reader" to '
+        f"{bundle_reader(bundle)!r}, or build the plugin with this configuration file."
+    )
 
 
 def mismatch_warning(bundle: dict) -> str:
     here = fingerprint()
-    return (f"the packages bundled with this plugin were built for Python {bundle['python']} "
-            f"({bundle['ext_suffix']}, {bundle['machine']}), but {sys.executable} is Python "
-            f"{here['version']} ({here['ext_suffix']}, {here['machine']}) and no python"
-            f"{bundle['python']} on PATH fits them. Falling back to installing the dependencies "
-            f"with pip, which needs network access. To use the bundled packages, install Python "
-            f"{bundle['python']}, or build the plugin for this platform with package-for-dist.py.")
+    return (
+        f"the packages bundled with this plugin were built for Python {bundle['python']} "
+        f"({bundle['ext_suffix']}, {bundle['machine']}), but {sys.executable} is Python "
+        f"{here['version']} ({here['ext_suffix']}, {here['machine']}) and no python"
+        f"{bundle['python']} on PATH fits them. Falling back to installing the dependencies "
+        f"with pip, which needs network access. To use the bundled packages, install Python "
+        f"{bundle['python']}, or build the plugin for this platform with package-for-dist.py."
+    )
 
 
 def use_bundle(bundle: dict, reader: str) -> str | None:
@@ -427,25 +512,39 @@ def server_environment(data: Path, config: str | None = None) -> dict[str, str]:
     if is_set(config):
         env["OPM_MCP_CONFIG"] = str(Path(config.strip()).expanduser().resolve())
     env["OPM_MCP_DATA_DIR"] = str(data)
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(ROOT), env.get("PYTHONPATH", "")) if p)
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (str(ROOT), env.get("PYTHONPATH", "")) if p
+    )
     env.pop("PYTHONHOME", None)
     return env
 
 
 def main() -> None:
     global quiet
-    parser = argparse.ArgumentParser(description="Install the dependencies of the OPM Flow MCP "
-                                     "server into a virtual environment and run the server.")
-    parser.add_argument("--install-only", action="store_true", help="install if needed and exit")
-    parser.add_argument("--reinstall", action="store_true", help="install from scratch and exit")
+    parser = argparse.ArgumentParser(
+        description="Install the dependencies of the OPM Flow MCP "
+        "server into a virtual environment and run the server."
+    )
+    parser.add_argument(
+        "--install-only", action="store_true", help="install if needed and exit"
+    )
+    parser.add_argument(
+        "--reinstall", action="store_true", help="install from scratch and exit"
+    )
     parser.add_argument("--data-dir", help="directory for the environment and the logs")
-    parser.add_argument("--config", help="the server's configuration file (JSON, see "
-                        "config.example.json); wins over OPM_MCP_CONFIG. Its \"output_reader\" "
-                        "(opm, resdata or none) says what to install for the output tools")
+    parser.add_argument(
+        "--config",
+        help="the server's configuration file (JSON, see "
+        'config.example.json); wins over OPM_MCP_CONFIG. Its "output_reader" '
+        "(opm, resdata or none) says what to install for the output tools",
+    )
     parser.add_argument("--quiet", action="store_true", help="print only errors")
     # For package-for-dist.py and bundle_python(): print this interpreter's fingerprint (JSON).
     parser.add_argument("--fingerprint", action="store_true", help=argparse.SUPPRESS)
-    saved, sys.stdout = sys.stdout, sys.stderr  # argparse must not write to the MCP channel
+    saved, sys.stdout = (
+        sys.stdout,
+        sys.stderr,
+    )  # argparse must not write to the MCP channel
     try:
         args = parser.parse_args()
     finally:
@@ -469,11 +568,15 @@ def main() -> None:
                 return
             say(f"running the server with the bundled packages and {python}")
             env = server_environment(data, args.config)
-            run_server([python, "-S", "-P", "-c", BUNDLE_BOOT, str(BUNDLED_PACKAGES)], env)
+            run_server(
+                [python, "-S", "-P", "-c", BUNDLE_BOOT, str(BUNDLED_PACKAGES)], env
+            )
             return
     if sys.version_info < MIN_PYTHON:
-        fail(f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required, but {sys.executable} "
-             f"is {sys.version.split()[0]}. Start this script with a newer Python.")
+        fail(
+            f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required, but {sys.executable} "
+            f"is {sys.version.split()[0]}. Start this script with a newer Python."
+        )
     if args.reinstall:
         install(data, reader, force=True)
         return

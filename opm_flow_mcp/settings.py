@@ -91,7 +91,9 @@ def flow_binary() -> Path:
         configured = None
     if configured:
         configured = plugin_relative(configured)
-    return find_binary(configured or os.environ.get("OPM_FLOW_BINARY"), DEFAULT_FLOW, "flow")
+    return find_binary(
+        configured or os.environ.get("OPM_FLOW_BINARY"), DEFAULT_FLOW, "flow"
+    )
 
 
 def output_reader() -> str:
@@ -109,7 +111,11 @@ def opmi_binary() -> Path:
 
 def work_root() -> Path:
     root = os.environ.get("OPM_MCP_WORKDIR")
-    path = Path(root).expanduser() if root else Path(tempfile.gettempdir()) / "opm_flow_mcp"
+    path = (
+        Path(root).expanduser()
+        if root
+        else Path(tempfile.gettempdir()) / "opm_flow_mcp"
+    )
     path.mkdir(parents=True, exist_ok=True)
     return path
 

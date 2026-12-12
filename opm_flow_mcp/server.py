@@ -145,17 +145,27 @@ mcp = MCPServer(
 # lists), which makes both server/discover (2026-07-28) and the initialize result (2025-11-25)
 # advertise the prompts and resources capabilities. The schema says a capability is present only
 # if the server offers that feature, so the methods are withdrawn and answer "Method not found".
-UNOFFERED_METHODS = ("prompts/list", "prompts/get", "resources/list", "resources/read",
-                     "resources/templates/list", "resources/subscribe", "resources/unsubscribe")
+UNOFFERED_METHODS = (
+    "prompts/list",
+    "prompts/get",
+    "resources/list",
+    "resources/read",
+    "resources/templates/list",
+    "resources/subscribe",
+    "resources/unsubscribe",
+)
 
 
 def withdraw_unoffered_methods() -> None:
-    handlers = mcp._lowlevel_server._request_handlers  # no public API to unregister a method
+    handlers = (
+        mcp._lowlevel_server._request_handlers
+    )  # no public API to unregister a method
     for method in UNOFFERED_METHODS:
         handlers.pop(method, None)
 
 
 withdraw_unoffered_methods()
+
 
 @mcp.tool()
 async def validate_deck(
@@ -178,12 +188,19 @@ async def run_deck(
     deck_path: Annotated[str, Field(description="Path to the .DATA deck file.")],
     output_dir: Annotated[
         str | None,
-        Field(description="Directory for output files (default: a fresh directory under "
-                          "OPM_MCP_WORKDIR or the system temp dir)."),
+        Field(
+            description="Directory for output files (default: a fresh directory under "
+            "OPM_MCP_WORKDIR or the system temp dir)."
+        ),
     ] = None,
-    wait: Annotated[bool, Field(description="Block until the simulation finishes.")] = False,
+    wait: Annotated[
+        bool, Field(description="Block until the simulation finishes.")
+    ] = False,
     timeout_seconds: Annotated[
-        float, Field(description="Max seconds to wait when wait=true (the run keeps going after a timeout).")
+        float,
+        Field(
+            description="Max seconds to wait when wait=true (the run keeps going after a timeout)."
+        ),
     ] = 3600,
     extra_args: ExtraArgs = None,
 ) -> dict[str, Any]:
@@ -193,8 +210,13 @@ async def run_deck(
     immediately; use simulation_status and simulation_result with that run_id.
     Set wait=true to block until the run finishes.
     """
-    args = _drop_none(deck_path=deck_path, output_dir=output_dir, wait=wait,
-                      timeout_seconds=timeout_seconds, extra_args=extra_args)
+    args = _drop_none(
+        deck_path=deck_path,
+        output_dir=output_dir,
+        wait=wait,
+        timeout_seconds=timeout_seconds,
+        extra_args=extra_args,
+    )
     return await _invoke("run_deck", simulation_tools.tool_run_deck, args)
 
 
@@ -210,8 +232,12 @@ async def simulation_status(
     Returns the state (starting/initializing/running/completed/failed), current simulated
     day and date, report step, progress percentage and message counts.
     """
-    args = _drop_none(run_id=run_id, dbg_path=dbg_path, deck_path=deck_path, output_dir=output_dir)
-    return await _invoke("simulation_status", simulation_tools.tool_simulation_status, args)
+    args = _drop_none(
+        run_id=run_id, dbg_path=dbg_path, deck_path=deck_path, output_dir=output_dir
+    )
+    return await _invoke(
+        "simulation_status", simulation_tools.tool_simulation_status, args
+    )
 
 
 @mcp.tool()
@@ -227,8 +253,12 @@ async def simulation_result(
     field/group/well), end-of-simulation performance statistics (timesteps, Newton/linear
     iterations, timings) and the error summary.
     """
-    args = _drop_none(run_id=run_id, dbg_path=dbg_path, deck_path=deck_path, output_dir=output_dir)
-    return await _invoke("simulation_result", simulation_tools.tool_simulation_result, args)
+    args = _drop_none(
+        run_id=run_id, dbg_path=dbg_path, deck_path=deck_path, output_dir=output_dir
+    )
+    return await _invoke(
+        "simulation_result", simulation_tools.tool_simulation_result, args
+    )
 
 
 @mcp.tool()
@@ -241,18 +271,36 @@ async def cancel_run(
     information and its status, which is then 'cancelled'. Output written before it stopped stays
     in the output directory. A run that has already ended is left as it is.
     """
-    return await _invoke("cancel_run", simulation_tools.tool_cancel_run, {"run_id": run_id})
+    return await _invoke(
+        "cancel_run", simulation_tools.tool_cancel_run, {"run_id": run_id}
+    )
 
 
 # ---------------------------------------------------------------------------
 # Jobs on a queueing system or as local processes (see clusters/)
 # ---------------------------------------------------------------------------
 
-JobCores = Annotated[int, Field(description="Number of CPU cores (MPI processes) for the job; all on one node, "
-                                            "so at most cores_per_node of the queue (see list_queues).", ge=1)]
-JobQueue = Annotated[str | None, Field(description="Queue / partition name from list_queues (default: the "
-                                                   "configured default queue).")]
-WallTime = Annotated[int | None, Field(description="Wall time limit in minutes (default: the queue's default).", ge=1)]
+JobCores = Annotated[
+    int,
+    Field(
+        description="Number of CPU cores (MPI processes) for the job; all on one node, "
+        "so at most cores_per_node of the queue (see list_queues).",
+        ge=1,
+    ),
+]
+JobQueue = Annotated[
+    str | None,
+    Field(
+        description="Queue / partition name from list_queues (default: the "
+        "configured default queue)."
+    ),
+]
+WallTime = Annotated[
+    int | None,
+    Field(
+        description="Wall time limit in minutes (default: the queue's default).", ge=1
+    ),
+]
 
 
 @mcp.tool()
@@ -268,13 +316,20 @@ async def list_queues() -> dict[str, Any]:
 
 @mcp.tool()
 async def submit_job(
-    deck_path: Annotated[str, Field(description="Path to the .DATA deck as seen from this machine; it is "
-                                                "translated to the cluster's path with the configured path map.")],
+    deck_path: Annotated[
+        str,
+        Field(
+            description="Path to the .DATA deck as seen from this machine; it is "
+            "translated to the cluster's path with the configured path map."
+        ),
+    ],
     cores: JobCores,
     output_dir: Annotated[
         str | None,
-        Field(description="Output directory (path as seen from this machine, or a path on the cluster). "
-                          "Default: a fresh directory under the configured work_dir."),
+        Field(
+            description="Output directory (path as seen from this machine, or a path on the cluster). "
+            "Default: a fresh directory under the configured work_dir."
+        ),
     ] = None,
     queue: JobQueue = None,
     extra_args: ExtraArgs = None,
@@ -287,20 +342,36 @@ async def submit_job(
     configuration (queue, cores, paths on the cluster, command line, log file); the same
     configuration is kept by the server under that job_id. Follow up with job_status.
     """
-    args = _drop_none(deck_path=deck_path, cores=cores, output_dir=output_dir, queue=queue,
-                      extra_args=extra_args, wall_time_minutes=wall_time_minutes)
+    args = _drop_none(
+        deck_path=deck_path,
+        cores=cores,
+        output_dir=output_dir,
+        queue=queue,
+        extra_args=extra_args,
+        wall_time_minutes=wall_time_minutes,
+    )
     return await _invoke("submit_job", job_tools.tool_submit_job, args)
 
 
 @mcp.tool()
 async def submit_ensemble(
-    deck_paths: Annotated[list[str], Field(description="The .DATA decks of the ensemble members, one job each.")],
-    cores: Annotated[int, Field(description="Number of CPU cores (MPI processes) per member; one node per member.",
-                                ge=1)],
+    deck_paths: Annotated[
+        list[str],
+        Field(description="The .DATA decks of the ensemble members, one job each."),
+    ],
+    cores: Annotated[
+        int,
+        Field(
+            description="Number of CPU cores (MPI processes) per member; one node per member.",
+            ge=1,
+        ),
+    ],
     output_dir: Annotated[
         str | None,
-        Field(description="Base output directory; each member writes to <output_dir>/<CASE>. "
-                          "Default: a fresh directory per member under the configured work_dir."),
+        Field(
+            description="Base output directory; each member writes to <output_dir>/<CASE>. "
+            "Default: a fresh directory per member under the configured work_dir."
+        ),
     ] = None,
     queue: JobQueue = None,
     extra_args: ExtraArgs = None,
@@ -312,21 +383,37 @@ async def submit_ensemble(
     Members that could not be submitted are listed under failures with the full error; the
     others are still submitted. job_status accepts the ensemble_id as well as single job ids.
     """
-    args = _drop_none(deck_paths=deck_paths, cores=cores, output_dir=output_dir, queue=queue,
-                      extra_args=extra_args, wall_time_minutes=wall_time_minutes)
+    args = _drop_none(
+        deck_paths=deck_paths,
+        cores=cores,
+        output_dir=output_dir,
+        queue=queue,
+        extra_args=extra_args,
+        wall_time_minutes=wall_time_minutes,
+    )
     return await _invoke("submit_ensemble", job_tools.tool_submit_ensemble, args)
 
 
 @mcp.tool()
 async def job_status(
-    job_id: Annotated[str, Field(description="Job id from submit_job, or ensemble_id from submit_ensemble.")],
+    job_id: Annotated[
+        str,
+        Field(
+            description="Job id from submit_job, or ensemble_id from submit_ensemble."
+        ),
+    ],
     timeout_seconds: Annotated[
         float,
-        Field(description="Wait up to this many seconds for the job (or all ensemble members) to finish "
-                          "before answering. 0 = answer immediately.", ge=0),
+        Field(
+            description="Wait up to this many seconds for the job (or all ensemble members) to finish "
+            "before answering. 0 = answer immediately.",
+            ge=0,
+        ),
     ] = 0,
     poll_interval_seconds: Annotated[
-        float, Field(description="How often the scheduler is asked while waiting.", gt=0)] = 5,
+        float,
+        Field(description="How often the scheduler is asked while waiting.", gt=0),
+    ] = 5,
 ) -> dict[str, Any]:
     """Report the state of a submitted job: pending, running, completed, failed, cancelled or unknown.
 
@@ -336,14 +423,23 @@ async def job_status(
     With timeout_seconds > 0 the call waits for the job to finish (timed_out=true if it did
     not). Clients that support MCP tasks can run a waiting call as a task and poll it.
     """
-    args = _drop_none(job_id=job_id, timeout_seconds=timeout_seconds, poll_interval_seconds=poll_interval_seconds)
+    args = _drop_none(
+        job_id=job_id,
+        timeout_seconds=timeout_seconds,
+        poll_interval_seconds=poll_interval_seconds,
+    )
     return await _invoke("job_status", job_tools.tool_job_status, args)
 
 
 @mcp.tool()
 async def cancel_job(
-    job_id: Annotated[str, Field(description="Job id from submit_job, or ensemble_id from submit_ensemble "
-                                             "(cancels every member that has not ended).")],
+    job_id: Annotated[
+        str,
+        Field(
+            description="Job id from submit_job, or ensemble_id from submit_ensemble "
+            "(cancels every member that has not ended)."
+        ),
+    ],
 ) -> dict[str, Any]:
     """Cancel a submitted job, or all unfinished members of an ensemble.
 
@@ -358,27 +454,38 @@ async def cancel_job(
 
 @mcp.tool()
 async def list_job_output_files(
-    job_id: Annotated[str, Field(description="Job id from submit_job or submit_ensemble.")],
+    job_id: Annotated[
+        str, Field(description="Job id from submit_job or submit_ensemble.")
+    ],
 ) -> dict[str, Any]:
     """List the files in the output directory of a submitted job, with sizes and modification times.
 
     Paths are given as they are on the cluster and, where the path map covers them, as they
     appear on this machine (local_path), ready for output_inventory / extract_* / plot_*.
     """
-    return await _invoke("list_job_output_files", job_tools.tool_list_job_output_files, {"job_id": job_id})
+    return await _invoke(
+        "list_job_output_files",
+        job_tools.tool_list_job_output_files,
+        {"job_id": job_id},
+    )
 
 
 @mcp.tool()
 async def flow_options(
     where: Annotated[
         str | None,
-        Field(description="'local' = the flow executable on this machine, 'cluster' = the flow executable "
-                          "used by submit_job (they can be different versions). Default: 'local', or "
-                          "'cluster' when local runs are disabled.")] = None,
+        Field(
+            description="'local' = the flow executable on this machine, 'cluster' = the flow executable "
+            "used by submit_job (they can be different versions). Default: 'local', or "
+            "'cluster' when local runs are disabled."
+        ),
+    ] = None,
     pattern: Annotated[
         str | None,
-        Field(description="Only options whose name or description contains this text (case-insensitive), "
-                          "e.g. 'tolerance' or 'threads'. Without it all options (about 300) are returned."),
+        Field(
+            description="Only options whose name or description contains this text (case-insensitive), "
+            "e.g. 'tolerance' or 'threads'. Without it all options (about 300) are returned."
+        ),
     ] = None,
 ) -> dict[str, Any]:
     """List the command line options the flow executable supports, from `flow --help-all`.
@@ -414,22 +521,38 @@ def add_output_tools() -> str:
     all, instead of failing on every call. Returns the sentence to add to the instructions."""
     output = output_extension()
     if output is None:
-        logger.info("output tools not offered: this installation does not have %s", OUTPUT_EXTENSION)
-        return (NO_OUTPUT_TOOLS + " (reading, extracting and plotting the output files of a simulation): "
-                "it was built without them." + WITHOUT_OUTPUT_TOOLS)
+        logger.info(
+            "output tools not offered: this installation does not have %s",
+            OUTPUT_EXTENSION,
+        )
+        return (
+            NO_OUTPUT_TOOLS
+            + " (reading, extracting and plotting the output files of a simulation): "
+            "it was built without them." + WITHOUT_OUTPUT_TOOLS
+        )
     name = settings.output_reader()
     try:
         output.require_packages()
     except ToolError as exc:
         tools = ", ".join(output.TOOL_NAMES)
         logger.warning("output tools %s not offered: %s", list(output.TOOL_NAMES), exc)
-        print(f"[opm-flow-mcp] output tools not available: {exc}", file=sys.stderr, flush=True)
+        print(
+            f"[opm-flow-mcp] output tools not available: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
         if name not in output.PACKAGES:
-            return (NO_OUTPUT_TOOLS + f" ({tools}): the configuration file switches them off "
-                    f"(\"output_reader\": \"{name}\")." + WITHOUT_OUTPUT_TOOLS)
-        return (NO_OUTPUT_TOOLS + f" ({tools}): they need {output.PACKAGES[name]}, which reads the "
-                "result files, with numpy and matplotlib, and these are not all installed in the "
-                "server's Python environment." + WITHOUT_OUTPUT_TOOLS)
+            return (
+                NO_OUTPUT_TOOLS
+                + f" ({tools}): the configuration file switches them off "
+                f'("output_reader": "{name}").' + WITHOUT_OUTPUT_TOOLS
+            )
+        return (
+            NO_OUTPUT_TOOLS
+            + f" ({tools}): they need {output.PACKAGES[name]}, which reads the "
+            "result files, with numpy and matplotlib, and these are not all installed in the "
+            "server's Python environment." + WITHOUT_OUTPUT_TOOLS
+        )
     output.register(mcp)
     logger.info("output tools read the result files with %s", name)
     return " " + output.INSTRUCTIONS
@@ -445,10 +568,14 @@ def apply_config() -> None:
     except ConfigError as exc:
         # Keep the other tools; those that need the configuration report this error in full.
         logger.error("configuration problem: %s", exc)
-        print(f"[opm-flow-mcp] configuration problem: {exc}", file=sys.stderr, flush=True)
+        print(
+            f"[opm-flow-mcp] configuration problem: {exc}", file=sys.stderr, flush=True
+        )
         mcp._lowlevel_server.instructions = (
-            instructions + f" WARNING: the server's configuration file is broken, so running simulations "
-            f"will fail until the user fixes it: {exc}")
+            instructions
+            + f" WARNING: the server's configuration file is broken, so running simulations "
+            f"will fail until the user fixes it: {exc}"
+        )
         return
     mode = config.describe_mode()
     mcp._lowlevel_server.instructions = instructions + " " + mode
@@ -461,27 +588,40 @@ def apply_config() -> None:
 
 def parse_arguments(argv: list[str] | None = None) -> None:
     """--config FILE on the command line does the same as OPM_MCP_CONFIG, and wins over it."""
-    parser = argparse.ArgumentParser(prog="opm-flow-mcp", description="MCP server (stdio) for "
-                                     "OPM Flow. Everything else is set through environment "
-                                     "variables, see docs/configuration.md.")
-    parser.add_argument("--config", help="configuration file (JSON, see config.example.json); "
-                        "wins over OPM_MCP_CONFIG")
+    parser = argparse.ArgumentParser(
+        prog="opm-flow-mcp",
+        description="MCP server (stdio) for "
+        "OPM Flow. Everything else is set through environment "
+        "variables, see docs/configuration.md.",
+    )
+    parser.add_argument(
+        "--config",
+        help="configuration file (JSON, see config.example.json); "
+        "wins over OPM_MCP_CONFIG",
+    )
     saved, sys.stdout = sys.stdout, sys.stderr  # stdout is the MCP channel
     try:
         args = parser.parse_args(argv)
     finally:
         sys.stdout = saved
     if args.config and args.config.strip():
-        os.environ["OPM_MCP_CONFIG"] = str(Path(args.config.strip()).expanduser().resolve())
+        os.environ["OPM_MCP_CONFIG"] = str(
+            Path(args.config.strip()).expanduser().resolve()
+        )
 
 
 def main() -> None:
     parse_arguments()
     log_file = setup_logging()
     apply_config()
-    logger.info("starting opm-flow-mcp %s (pid %d); flow=%s opmi=%s workdir=%s",
-                SERVER_VERSION, os.getpid(), settings.flow_binary(),
-                settings.opmi_binary(), settings.work_root())
+    logger.info(
+        "starting opm-flow-mcp %s (pid %d); flow=%s opmi=%s workdir=%s",
+        SERVER_VERSION,
+        os.getpid(),
+        settings.flow_binary(),
+        settings.opmi_binary(),
+        settings.work_root(),
+    )
     print(f"[opm-flow-mcp] logging to {log_file}", file=sys.stderr, flush=True)
     try:
         mcp.run("stdio")

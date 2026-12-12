@@ -44,7 +44,9 @@ class JobRegistry:
             self._save()
 
     def members(self, ensemble_id: str) -> list[str]:
-        return [j for j, job in self._jobs.items() if job.get("ensemble_id") == ensemble_id]
+        return [
+            j for j, job in self._jobs.items() if job.get("ensemble_id") == ensemble_id
+        ]
 
     # -- persistence --
 
@@ -71,12 +73,18 @@ class JobRegistry:
             return
         try:
             try:
-                others = {k: v for k, v in self._read_store().items() if v.get("target") != self.target}
+                others = {
+                    k: v
+                    for k, v in self._read_store().items()
+                    if v.get("target") != self.target
+                }
             except (OSError, ValueError):
                 others = {}
             self.store.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.store.with_suffix(".tmp")
-            tmp.write_text(json.dumps({**others, **self._jobs}, indent=1), encoding="utf-8")
+            tmp.write_text(
+                json.dumps({**others, **self._jobs}, indent=1), encoding="utf-8"
+            )
             tmp.replace(self.store)
         except OSError as exc:
             logger.warning("could not write job store %s: %s", self.store, exc)

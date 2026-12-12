@@ -22,7 +22,9 @@ class JobMonitor:
     are stored in the registry, so finished jobs are not asked about again.
     """
 
-    def __init__(self, submitter: BaseSubmitter, files: RemoteFiles, registry: JobRegistry) -> None:
+    def __init__(
+        self, submitter: BaseSubmitter, files: RemoteFiles, registry: JobRegistry
+    ) -> None:
         self.submitter = submitter
         self.files = files
         self.registry = registry
@@ -45,15 +47,26 @@ class JobMonitor:
                 out[job_id] = {**job["final_status"], "cached": True}
                 continue
             st = scheduler.get(job_id)
-            if st is None or st["state"] == "unknown" or (st["state"] in FINAL_STATES and st.get("exit_code") is None):
+            if (
+                st is None
+                or st["state"] == "unknown"
+                or (st["state"] in FINAL_STATES and st.get("exit_code") is None)
+            ):
                 st = self._with_status_file(job, st, scheduler_error)
-            if (job.get("cancel_requested_at") and st["state"] in ("failed", "unknown")
-                    and "scheduler_query_error" not in st):
+            if (
+                job.get("cancel_requested_at")
+                and st["state"] in ("failed", "unknown")
+                and "scheduler_query_error" not in st
+            ):
                 # Cancelled through this server. A cancelled job looks failed to LSF and to the local
                 # submitter (killed, no exit code), and unknown once a scheduler has forgotten it.
                 # (Unknown because the scheduler could not be asked says nothing: it is left as it is.)
-                st = {**st, "state": "cancelled", "scheduler_reported_state": st["state"],
-                      "explanation": f"Cancelled with cancel_job at {job['cancel_requested_at']}."}
+                st = {
+                    **st,
+                    "state": "cancelled",
+                    "scheduler_reported_state": st["state"],
+                    "explanation": f"Cancelled with cancel_job at {job['cancel_requested_at']}.",
+                }
             if st["state"] in ("failed", "cancelled", "unknown"):
                 st.update(self._log(job))
             if st["state"] in FINAL_STATES:
@@ -67,10 +80,24 @@ class JobMonitor:
         if not ids:
             return []
         statuses = self.statuses(ids)
-        keys = ("job_id", "queue", "cores", "deck_path", "output_dir", "submitted_at", "ensemble_id")
-        return [{**{k: self.registry[j].get(k) for k in keys}, "state": statuses[j]["state"],
-                 "scheduler_state": statuses[j].get("scheduler_state")}
-                for j in ids if statuses[j]["state"] not in FINAL_STATES]
+        keys = (
+            "job_id",
+            "queue",
+            "cores",
+            "deck_path",
+            "output_dir",
+            "submitted_at",
+            "ensemble_id",
+        )
+        return [
+            {
+                **{k: self.registry[j].get(k) for k in keys},
+                "state": statuses[j]["state"],
+                "scheduler_state": statuses[j].get("scheduler_state"),
+            }
+            for j in ids
+            if statuses[j]["state"] not in FINAL_STATES
+        ]
 
     # -- helpers --
 
@@ -98,10 +125,18 @@ class JobMonitor:
         except (RemoteFileError, CommandError) as exc:
             return {"log_file": job["log_file"], "log_error": str(exc)}
         key = "log_tail" if data["size_bytes"] > max_bytes else "log"
-        return {"log_file": job["log_file"], "log_size_bytes": data["size_bytes"], key: data["text"]}
+        return {
+            "log_file": job["log_file"],
+            "log_size_bytes": data["size_bytes"],
+            key: data["text"],
+        }
 
-    def _with_status_file(self, job: dict[str, Any], st: dict[str, Any] | None,
-                          scheduler_error: CommandError | None) -> dict[str, Any]:
+    def _with_status_file(
+        self,
+        job: dict[str, Any],
+        st: dict[str, Any] | None,
+        scheduler_error: CommandError | None,
+    ) -> dict[str, Any]:
         """Complete or replace the scheduler's answer `st` with what the job script recorded."""
         try:
             rec = self._read_status_file(job)
@@ -111,7 +146,11 @@ class JobMonitor:
             if st is not None:
                 return {**st, "status_file_error": str(exc)}
             raise
-        finished = bool(rec) and rec.get("state") == "finished" and isinstance(rec.get("exit_code"), int)
+        finished = (
+            bool(rec)
+            and rec.get("state") == "finished"
+            and isinstance(rec.get("exit_code"), int)
+        )
 
         if st is not None and st["state"] != "unknown":
             # The scheduler knows the job is over, but not with which exit code.
@@ -121,32 +160,71 @@ class JobMonitor:
                     st["state"] = "failed"
             return st
 
-        base: dict[str, Any] = {"scheduler_state": (st or {}).get("scheduler_state"), "reason": None}
+        base: dict[str, Any] = {
+            "scheduler_state": (st or {}).get("scheduler_state"),
+            "reason": None,
+        }
         if scheduler_error is not None:
             base["scheduler_query_error"] = scheduler_error.details()
-        gone = self.submitter.not_listed if scheduler_error is None else "the scheduler query failed"
-        if rec is None and self.submitter.scheduler == "local" and scheduler_error is None:
+        gone = (
+            self.submitter.not_listed
+            if scheduler_error is None
+            else "the scheduler query failed"
+        )
+        if (
+            rec is None
+            and self.submitter.scheduler == "local"
+            and scheduler_error is None
+        ):
             # No queue to wait in: a process that is gone without a status file never ran the job.
-            return {**base, "state": "failed", "exit_code": None, "source": "process id",
-                    "explanation": f"The job's process ended without writing its status file "
-                                   f"{job['status_file']}: the job script did not start or was killed "
-                                   "at once. See the job log."}
+            return {
+                **base,
+                "state": "failed",
+                "exit_code": None,
+                "source": "process id",
+                "explanation": f"The job's process ended without writing its status file "
+                f"{job['status_file']}: the job script did not start or was killed "
+                "at once. See the job log.",
+            }
         if rec is None:
-            return {**base, "state": "unknown", "exit_code": None, "source": "none",
-                    "explanation": f"State unknown: {gone} and the job never wrote its status file "
-                                   f"{job['status_file']}, so it did not start (rejected or cancelled while "
-                                   "pending), or the output directory is not visible from the compute node."}
+            return {
+                **base,
+                "state": "unknown",
+                "exit_code": None,
+                "source": "none",
+                "explanation": f"State unknown: {gone} and the job never wrote its status file "
+                f"{job['status_file']}, so it did not start (rejected or cancelled while "
+                "pending), or the output directory is not visible from the compute node.",
+            }
         if finished:
             rc = rec["exit_code"]
-            return {**base, "state": "completed" if rc == 0 else "failed", "exit_code": rc,
-                    "source": "job status file", "finished_at": rec.get("time"), "nodes": rec.get("host"),
-                    "explanation": f"From the job's own status file ({gone})."}
+            return {
+                **base,
+                "state": "completed" if rc == 0 else "failed",
+                "exit_code": rc,
+                "source": "job status file",
+                "finished_at": rec.get("time"),
+                "nodes": rec.get("host"),
+                "explanation": f"From the job's own status file ({gone}).",
+            }
         if scheduler_error is not None:
-            return {**base, "state": "running", "exit_code": None, "source": "job status file",
-                    "nodes": rec.get("host"), "started_at": rec.get("time"),
-                    "explanation": "The job script reported that it started; the scheduler could not be asked."}
-        return {**base, "state": "failed", "exit_code": None, "source": "job status file",
-                "nodes": rec.get("host"), "started_at": rec.get("time"),
-                "explanation": f"The job started but never recorded an exit code, and {gone}: it was most "
-                               "likely killed (cancelled, wall time limit, out of memory, node failure). "
-                               "See the log."}
+            return {
+                **base,
+                "state": "running",
+                "exit_code": None,
+                "source": "job status file",
+                "nodes": rec.get("host"),
+                "started_at": rec.get("time"),
+                "explanation": "The job script reported that it started; the scheduler could not be asked.",
+            }
+        return {
+            **base,
+            "state": "failed",
+            "exit_code": None,
+            "source": "job status file",
+            "nodes": rec.get("host"),
+            "started_at": rec.get("time"),
+            "explanation": f"The job started but never recorded an exit code, and {gone}: it was most "
+            "likely killed (cancelled, wall time limit, out of memory, node failure). "
+            "See the log.",
+        }

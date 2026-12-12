@@ -65,11 +65,17 @@ class LocalSubmitter(BaseSubmitter):
 
     def __call__(self, spec: JobSpec) -> str:
         what = "start the job with bash"
-        result = self._run(["bash", "-c", START, spec.script_file, spec.log_file], input=spec.script, what=what)
+        result = self._run(
+            ["bash", "-c", START, spec.script_file, spec.log_file],
+            input=spec.script,
+            what=what,
+        )
         pid = result.stdout.strip()
         if not re.fullmatch(r"\d+", pid):
             raise CommandError.from_result(
-                f"Could not {what}: the process id of the started job was expected on stdout.", result)
+                f"Could not {what}: the process id of the started job was expected on stdout.",
+                result,
+            )
         return f"local-{pid}-{uuid.uuid4().hex[:6]}"
 
     @staticmethod
@@ -81,37 +87,64 @@ class LocalSubmitter(BaseSubmitter):
         for job_id in job_ids:
             pid = self.pid(job_id)
             # `kill -0` sends no signal; its return code tells whether the process exists.
-            alive = self._run(["kill", "-0", pid], check=False, what="check the job's process").returncode == 0
+            alive = (
+                self._run(
+                    ["kill", "-0", pid], check=False, what="check the job's process"
+                ).returncode
+                == 0
+            )
             if alive:
-                out[job_id] = job_state("running", scheduler_state="process running", exit_code=None,
-                                        reason=None, source="process id", pid=int(pid))
+                out[job_id] = job_state(
+                    "running",
+                    scheduler_state="process running",
+                    exit_code=None,
+                    reason=None,
+                    source="process id",
+                    pid=int(pid),
+                )
         return out
 
     def cancel(self, jobs: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         args = [str(CANCEL_GRACE_SECONDS)]
         for job_id, job in jobs.items():
             args += [self.pid(job_id), job["status_file"]]
-        result = self._run(["bash", "-c", CANCEL, "cancel", *args], timeout=CANCEL_GRACE_SECONDS + 30,
-                           what="stop the job's processes")
+        result = self._run(
+            ["bash", "-c", CANCEL, "cancel", *args],
+            timeout=CANCEL_GRACE_SECONDS + 30,
+            what="stop the job's processes",
+        )
         outcomes: dict[str, set[str]] = {}
         for line in result.stdout.splitlines():
             pid, _, outcome = line.strip().partition(" ")
             outcomes.setdefault(pid, set()).add(outcome)
         messages = {
-            "finished": (False, "Not cancelled: the job's status file says it has already finished."),
+            "finished": (
+                False,
+                "Not cancelled: the job's status file says it has already finished.",
+            ),
             "gone": (False, "Not cancelled: the job's process is no longer running."),
-            "terminated": (True, "The job's processes were sent SIGTERM and have stopped."),
-            "killed": (True, f"The job's processes were sent SIGTERM and, still running {CANCEL_GRACE_SECONDS} s "
-                             "later, SIGKILL."),
+            "terminated": (
+                True,
+                "The job's processes were sent SIGTERM and have stopped.",
+            ),
+            "killed": (
+                True,
+                f"The job's processes were sent SIGTERM and, still running {CANCEL_GRACE_SECONDS} s "
+                "later, SIGKILL.",
+            ),
         }
         out: dict[str, dict[str, Any]] = {}
         for job_id in jobs:
             seen = outcomes.get(self.pid(job_id), set())
-            key = next((k for k in ("killed", "terminated", "finished", "gone") if k in seen), None)
+            key = next(
+                (k for k in ("killed", "terminated", "finished", "gone") if k in seen),
+                None,
+            )
             if key is None:
                 raise CommandError.from_result(
                     f"Could not stop the job's processes: no outcome was reported for process {self.pid(job_id)}.",
-                    result)
+                    result,
+                )
             requested, message = messages[key]
             out[job_id] = {"requested": requested, "message": message}
         return out
