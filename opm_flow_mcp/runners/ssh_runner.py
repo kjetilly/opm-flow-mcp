@@ -133,30 +133,6 @@ class _WholeText(io.StringIO):
         return super().read()
 
 
-def _append_host_key_policy(known_hosts: Path) -> Any:
-    """A paramiko policy for a host that is not in known_hosts: accept its key and append it to
-    `known_hosts` (StrictHostKeyChecking accept-new or no). paramiko's own AutoAddPolicy
-    rewrites the whole file and drops what it does not understand; this adds one line."""
-    import paramiko
-
-    class AppendHostKey(paramiko.MissingHostKeyPolicy):
-        def missing_host_key(self, client: Any, hostname: str, key: Any) -> None:
-            logger.warning(
-                "ssh: adding the %s host key of %s to %s",
-                key.get_name(),
-                hostname,
-                known_hosts,
-            )
-            try:
-                known_hosts.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with known_hosts.open("a", encoding="utf-8") as fh:
-                    fh.write(f"{hostname} {key.get_name()} {key.get_base64()}\n")
-            except OSError as exc:
-                logger.warning("ssh: could not write %s: %s", known_hosts, exc)
-
-    return AppendHostKey()
-
-
 class SshRunner:
     """Runs every command on `hostname`, over an ssh connection made with the Python package
     fabric (paramiko underneath); the ssh program is not used. A command is sent as
@@ -179,17 +155,14 @@ class SshRunner:
     /etc/ssh/ssh_config, as with `ssh -F <file>`. `ssh_options` are options as on the ssh
     command line (see ssh_option_lines); they take precedence over the configuration files.
     Of an ssh configuration, fabric uses HostName, User, Port, IdentityFile, ProxyJump,
-    ProxyCommand, ConnectTimeout and ForwardAgent, and this class StrictHostKeyChecking and
-    UserKnownHostsFile; other keys, `Include` among them, are read and have no effect.
+    ProxyCommand, ConnectTimeout and ForwardAgent; other keys, `Include` among them, are read
+    and have no effect.
 
     Nobody can type a password, and none is asked for: the login needs a key (an ssh agent, a
     key named with IdentityFile, or a default key file without a passphrase).
 
-    The host key is checked as ssh does in batch mode: it must be in ~/.ssh/known_hosts (or
-    /etc/ssh/ssh_known_hosts), else the connection is refused. fabric by itself accepts any
-    host; that is switched off here. With `StrictHostKeyChecking accept-new` (or `no`) the key
-    of an unknown host is accepted and appended to known_hosts; a key that differs from the
-    known one is always refused.
+    The host key is not checked against known_hosts: fabric accepts the key of any host, and
+    the network between this machine and the host is taken to be safe.
     """
 
     DEFAULT_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
@@ -271,41 +244,11 @@ class SshRunner:
         return config
 
     def connection(self) -> Any:
-        """A new, not yet opened fabric Connection to the host, with host key checking set up."""
+        """A new, not yet opened fabric Connection to the host."""
         import fabric
 
         config = fabric.Config(ssh_config=self.load_ssh_config())
-        connection = fabric.Connection(self.hostname, user=self.username, config=config)
-        hop = connection
-        while isinstance(hop, fabric.Connection):  # the ProxyJump hosts are checked as well
-            self._check_host_key(hop)
-            hop = hop.gateway
-        return connection
-
-    @staticmethod
-    def _check_host_key(connection: Any) -> None:
-        """Replace fabric's policy (accept every host) with ssh's: known_hosts decides."""
-        import paramiko
-
-        settings = connection.ssh_config
-        home = Path.home() / ".ssh"
-        named = settings.get("userknownhostsfile")
-        user_files = (
-            [Path(name).expanduser() for name in shlex.split(named)]
-            if named
-            else [home / "known_hosts", home / "known_hosts2"]
-        )
-        client = connection.client
-        for path in (*user_files, Path("/etc/ssh/ssh_known_hosts")):
-            try:
-                client.load_system_host_keys(str(path))
-            except OSError:
-                pass  # no such file
-        strict = settings.get("stricthostkeychecking", "ask").lower()
-        if strict in ("no", "off", "accept-new"):
-            client.set_missing_host_key_policy(_append_host_key_policy(user_files[0]))
-        else:
-            client.set_missing_host_key_policy(paramiko.RejectPolicy())
+        return fabric.Connection(self.hostname, user=self.username, config=config)
 
     def _acquire(self, what: str, shown: list[str]) -> Any:
         """The open connection, counted as in use by one more command. Connects if needed."""
@@ -361,23 +304,11 @@ class SshRunner:
             else ""
         )
         start = f"the ssh connection to {self.target!r} failed"
-        if isinstance(exc, paramiko.BadHostKeyException):
-            reason = (
-                "the host key does not match the one in known_hosts. Either the host was "
-                "reinstalled or something answers in its place; if the new key is right, remove "
-                f"the old one with 'ssh-keygen -R {exc.hostname}' and log in once with ssh"
-            )
-        elif isinstance(exc, paramiko.AuthenticationException):
+        if isinstance(exc, paramiko.AuthenticationException):
             reason = (
                 "the login was refused (wrong user name, or key-based login is not set up). "
                 "Nobody can type a password or the passphrase of a key here: use an ssh agent, "
                 "or a key without a passphrase that the host accepts"
-            )
-        elif isinstance(exc, paramiko.SSHException) and "known_hosts" in str(exc):
-            reason = (
-                "the host is not in known_hosts, so its key cannot be checked. Log in once "
-                f"with 'ssh {self.target}' in a terminal and accept the key, or add "
-                '"-o", "StrictHostKeyChecking=accept-new" to ssh_options'
             )
         elif isinstance(exc, paramiko.ConfigParseError):
             reason = "the ssh configuration could not be used"

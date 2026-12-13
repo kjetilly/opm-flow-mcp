@@ -1837,11 +1837,7 @@ def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
         2222,
     )
     assert connection.connect_timeout == 15 and not connection.is_connected
-    # fabric alone would accept any host key: an unknown host is refused instead.
-    import paramiko
-
-    assert isinstance(connection.client._policy, paramiko.RejectPolicy)
-    options = ["-o", "StrictHostKeyChecking=accept-new", "-p", "2200", "-l", "optme"]
+    options = ["-p", "2200", "-l", "optme"]
     cluster = Cluster(
         ClusterConfig.from_dict(
             {**data, "ssh_config": str(ssh_config), "ssh_options": options}, "test"
@@ -1850,7 +1846,6 @@ def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
     connection = cluster.runner.connection()
     assert (connection.user, connection.port) == ("optme", 2200)
     assert connection.connect_timeout == 99
-    assert not isinstance(connection.client._policy, paramiko.RejectPolicy)
     # Without ssh_config there is no -F, and ~/.ssh/config is read as usual.
     assert "-F" not in Cluster(ClusterConfig.from_dict(data, "test")).runner.wrap(
         ["squeue"]
@@ -1995,8 +1990,7 @@ def test_ssh_options_become_configuration_lines() -> None:
 @pytest.fixture
 def sshd(tmp_path: Path):
     """An sshd on 127.0.0.1 that logs this user in with a key made for the test. Gives the path
-    of an ssh configuration file whose host `testhost` is that sshd; the host key is not in
-    its known_hosts file yet."""
+    of an ssh configuration file whose host `testhost` is that sshd."""
     program = shutil.which("sshd") or "/usr/sbin/sshd"
     if not Path(program).is_file() or shutil.which("ssh-keygen") is None:
         pytest.skip("needs sshd and ssh-keygen")
@@ -2037,7 +2031,6 @@ def sshd(tmp_path: Path):
         ssh_config.write_text(
             f"Host testhost\n    HostName 127.0.0.1\n    Port {port}\n"
             f"    IdentityFile {tmp_path / 'user_key'}\n"
-            f"    UserKnownHostsFile {tmp_path / 'known_hosts'}\n"
         )
         yield ssh_config
     finally:
@@ -2046,32 +2039,9 @@ def sshd(tmp_path: Path):
 
 
 def test_ssh_through_fabric(sshd: Path, tmp_path: Path) -> None:
-    """Commands on a host, over a real ssh connection made with fabric: the host key check,
-    key-based login, standard input, return codes, timeouts, and one connection for it all."""
-    known_hosts = tmp_path / "known_hosts"
+    """Commands on a host, over a real ssh connection made with fabric: key-based login, standard input, return codes, timeouts, and one connection for it all."""
     strict = SshRunner("testhost", ssh_config=str(sshd))
-    with pytest.raises(CommandError, match="the host is not in known_hosts") as err:
-        strict(["true"])
-    assert "SSHException" in err.value.stderr and not known_hosts.exists()
-
-    # accept-new: the key of the unknown host is appended to known_hosts ...
-    known_hosts.write_text("# kept\n")
-    accepting = SshRunner(
-        "testhost",
-        ssh_config=str(sshd),
-        ssh_options=["-o", "StrictHostKeyChecking=accept-new"],
-    )
-    assert accepting(["echo", "hello wörld", "a b!"]).stdout == "hello wörld a b!\n"
-    lines = known_hosts.read_text().splitlines()
-    assert lines[0] == "# kept" and len(lines) == 2 and "ssh-ed25519" in lines[1]
-    accepting.close()
-    # ... and a key that differs from the known one is refused, also with accept-new.
-    other = (tmp_path / "user_key.pub").read_text().split()[1]
-    known_hosts.write_text(f"{lines[1].split()[0]} ssh-ed25519 {other}\n")
-    with pytest.raises(CommandError, match="does not match the one in known_hosts"):
-        accepting(["true"])
-    known_hosts.write_text(lines[1] + "\n")
-
+    assert strict(["echo", "hello wörld", "a b!"]).stdout == "hello wörld a b!\n"
     result = strict(["sh", "-c", "echo out; echo err >&2; exit 3"], check=False)
     assert (result.returncode, result.stdout, result.stderr) == (3, "out\n", "err\n")
     connection = strict._connection

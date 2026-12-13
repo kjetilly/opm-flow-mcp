@@ -133,8 +133,8 @@ sbatch: error: Batch job submission failed: Invalid partition name specified
 For a command on an ssh host, the `command:` line is the ssh command that does the same as
 what the server sent over its fabric connection, so it can be tried in a terminal.
 
-ssh connection failures (unknown or unreachable host, refused login, host key not in
-`known_hosts`; these have no return code), missing executables, timeouts, output that is not
+ssh connection failures (unknown or unreachable host, refused login; these have
+no return code), missing executables, timeouts, output that is not
 valid JSON, an invalid configuration file and bad requests (unknown queue, too many cores,
 missing deck, untranslatable path) each get their own explanation. A broken configuration file
 does not stop the server: the instructions carry a warning, and every tool that would run

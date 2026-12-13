@@ -119,18 +119,15 @@ try by hand in a terminal.
 
 - **Configuration.** `~/.ssh/config` and `/etc/ssh/ssh_config` are read (or `ssh_config`
   instead). Of the keys in them, these have an effect:
-  `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `ProxyCommand`, `ConnectTimeout`,
-  `ForwardAgent`, `StrictHostKeyChecking` and `UserKnownHostsFile`. Other keys (for example
-  `Include`, `IdentitiesOnly`, `ControlMaster`, `HostKeyAlias`, `Match exec`) are read and
-  ignored.
+  `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `ProxyCommand`, `ConnectTimeout`
+  and `ForwardAgent`. Other keys (for example `Include`, `IdentitiesOnly`, `ControlMaster`,
+  `StrictHostKeyChecking`, `Match exec`) are read and ignored.
 - **Login.** With a key: an ssh agent, a key named with `IdentityFile`, or a default key file
   (`~/.ssh/id_ed25519`, …). Nobody can type a password or the passphrase of a key, and none is
   asked for; the connection fails at once instead (what `BatchMode=yes` does for ssh).
-- **Host keys.** The host, and every `ProxyJump` host, must be in `~/.ssh/known_hosts` (or
-  `/etc/ssh/ssh_known_hosts`), else the connection is refused: log in once with `ssh <hostname>`
-  in a terminal and accept the key. With `"-o", "StrictHostKeyChecking=accept-new"` in
-  `ssh_options` the key of an unknown host is accepted and appended to `known_hosts`. A key
-  that differs from the known one is always refused.
+- **Host keys.** The key of the host is not checked against `known_hosts`: any host key is
+  accepted, and nothing is written to `known_hosts`. The network between this machine and the
+  host is taken to be safe.
 
 ## Environment variables
 
