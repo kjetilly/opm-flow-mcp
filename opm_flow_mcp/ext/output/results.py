@@ -164,8 +164,10 @@ class Grid:
         # global index -> active index (-1 for inactive cells)
         self.active_index = np.full(self.nglobal, -1, dtype=np.int64)
         self.active_index[self.actnum] = np.arange(self.nactive)
-        units = f["GRIDUNIT"] if "GRIDUNIT" in f else []
-        self.length_unit = (units[0].strip().lower() if units else "") or "m"
+        unit = ""
+        if "GRIDUNIT" in f and (units := f["GRIDUNIT"]):
+            unit = units[0].strip().lower()
+        self.length_unit = unit or "m"
         if self.length_unit == "metres":
             self.length_unit = "m"
         elif self.length_unit == "feet":
@@ -943,14 +945,14 @@ def tool_extract_cell_data(
 
 def _figure(width: float, height: float):
     try:
-        import matplotlib  # noqa: PLC0415
+        import matplotlib
     except ImportError as exc:
         raise ToolError(
             f"matplotlib is not installed in this server's Python ({sys.executable}), "
             f"so plots cannot be drawn: `pip install matplotlib`."
         ) from exc
     matplotlib.use("Agg", force=False)
-    from matplotlib.figure import Figure  # noqa: PLC0415
+    from matplotlib.figure import Figure
 
     return Figure(figsize=(width, height), dpi=110, layout="constrained")
 
@@ -966,7 +968,7 @@ def _save(fig: Any, path: Path) -> bytes:
 def tool_plot_cell_property(
     arguments: dict[str, Any], runs: dict[str, Any]
 ) -> tuple[dict[str, Any], bytes]:
-    from matplotlib.collections import PolyCollection  # noqa: PLC0415
+    from matplotlib.collections import PolyCollection
 
     base = case_base(arguments, runs)
     res = Results(base)
@@ -1005,7 +1007,7 @@ def tool_plot_cell_property(
         vmin, vmax = vmin - 0.5 * (abs(vmin) or 1.0), vmax + 0.5 * (abs(vmax) or 1.0)
     norm = None
     if arguments.get("log_scale"):
-        from matplotlib.colors import LogNorm  # noqa: PLC0415
+        from matplotlib.colors import LogNorm
 
         pos = vals[vals > 0]
         if pos.size == 0:

@@ -11,6 +11,12 @@
     "mpi_command": ["mpirun", "-np", "{cores}"],
     "login_shell": true,
     "work_dir": "/home/OPM/opm_flow_mcp_runs",
+    "path_map": [
+      {
+        "local": "/Users/kjetilo/projects/opm-clean/remote",
+        "remote": "/home/OPM"
+      }
+    ],
     "command_timeout_seconds": 60,
     "queues": [
       {

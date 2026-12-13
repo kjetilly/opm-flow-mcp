@@ -55,13 +55,13 @@ class JobRegistry:
             return {}
         data = json.loads(self.store.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
-            raise ValueError("top level is not an object")
+            raise TypeError("top level is not an object")
         return {k: v for k, v in data.items() if isinstance(v, dict)}
 
     def _load(self) -> None:
         try:
             stored = self._read_store()
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, TypeError) as exc:
             logger.warning("ignoring unreadable job store %s: %s", self.store, exc)
             return
         self._jobs = {k: v for k, v in stored.items() if v.get("target") == self.target}
@@ -78,7 +78,7 @@ class JobRegistry:
                     for k, v in self._read_store().items()
                     if v.get("target") != self.target
                 }
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError):
                 others = {}
             self.store.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.store.with_suffix(".tmp")

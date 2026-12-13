@@ -54,8 +54,9 @@ class ClusterConfig:
     default_queue: str | None = None
     flow_binary: str = "flow"
     mpi_command: list[str] = field(default_factory=lambda: ["mpirun", "-np", "{cores}"])
-    python: str | None = None  # no longer used; accepted so older files still load
-    ssh_command: str | None = None  # no longer used (fabric connects); accepted as python is
+    # Fabric handles SSH. Keep these two unused fields so older files still load.
+    python: str | None = None
+    ssh_command: str | None = None
     ssh_options: list[str] | None = None
     ssh_config: str | None = None
     shell_init: str | None = None
@@ -202,7 +203,7 @@ class _Parser:
             f"'hostname' {value!r} has an empty "
             + ("user name before" if user == "" else "host name after")
             + " '@'. Write \"host\" or "
-            "\"user@host\"; to log in as the user running this server, write the host alone "
+            '"user@host"; to log in as the user running this server, write the host alone '
             "and set 'enforce_ssh_user' to true.",
         )
         return host

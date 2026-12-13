@@ -75,7 +75,10 @@ def test_launcher_keeps_stdout_clean(tmp_path: Path) -> None:
     launcher = str(ROOT / "scripts" / "launch.py")
     for args in (["--help"], ["--no-such-option"]):
         r = subprocess.run(
-            [sys.executable, launcher, *args], capture_output=True, text=True
+            [sys.executable, launcher, *args],
+            capture_output=True,
+            text=True,
+            check=False,
         )
         assert r.stdout == "" and r.stderr, (args, r)
 
@@ -126,6 +129,7 @@ def test_launcher_fingerprint() -> None:
         [sys.executable, str(ROOT / "scripts" / "launch.py"), "--fingerprint"],
         capture_output=True,
         text=True,
+        check=False,
     )
     assert r.returncode == 0, r.stderr
     fingerprint = json.loads(r.stdout)
@@ -230,6 +234,7 @@ def test_launcher_runs_a_bundle(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
+        check=False,
     )
     assert r.returncode == 0 and "bundled" in r.stderr and not (data / "venv").exists()
 

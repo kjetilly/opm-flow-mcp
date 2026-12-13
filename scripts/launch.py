@@ -48,6 +48,7 @@ import subprocess
 import sys
 import sysconfig
 import time
+import typing
 from pathlib import Path
 
 MIN_PYTHON = (3, 12)
@@ -85,7 +86,7 @@ def warn(message: str) -> None:
     print(f"[opm-flow-mcp] WARNING: {message}", file=sys.stderr, flush=True)
 
 
-def fail(message: str) -> "None":
+def fail(message: str) -> None:
     print(f"[opm-flow-mcp] ERROR: {message}", file=sys.stderr, flush=True)
     raise SystemExit(1)
 
@@ -132,10 +133,10 @@ def reader_requirements(reader: str) -> Path | None:
 
 
 def reader_from_config(config: object) -> str:
-    """ "output_reader" of a configuration (the parsed JSON). Raises ValueError if it is not one
-    of OUTPUT_READERS."""
+    """Read output_reader from a JSON object. Raise TypeError for a non-object
+    configuration and ValueError for an unknown reader."""
     if not isinstance(config, dict):
-        raise ValueError("the top level is not a JSON object")
+        raise TypeError("the top level is not a JSON object")
     reader = config.get("output_reader", DEFAULT_OUTPUT_READER)
     if reader not in OUTPUT_READERS:
         raise ValueError(
@@ -167,7 +168,7 @@ def configured_reader(argument: str | None, data: Path) -> str:
         return DEFAULT_OUTPUT_READER
     try:
         return reader_from_config(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         warn(
             f"cannot take the output reader from the configuration file {path} ({exc}); "
             f"installing the packages for the default, {DEFAULT_OUTPUT_READER!r}"
@@ -203,7 +204,7 @@ class Lock:
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def __enter__(self) -> "Lock":
+    def __enter__(self) -> typing.Self:
         waited = False
         while True:
             try:
@@ -432,6 +433,7 @@ def fingerprint_of(command: list[str]) -> dict | None:
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
         return json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):

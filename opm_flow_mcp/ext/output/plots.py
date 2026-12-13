@@ -53,7 +53,7 @@ def _png_path(arguments: dict[str, Any], default: Path) -> Path:
 
 def _color_norm(vals: np.ndarray, arguments: dict[str, Any]) -> Any:
     """Colour normalisation from vmin / vmax / log_scale, defaulting to the range of vals."""
-    from matplotlib.colors import LogNorm, Normalize  # noqa: PLC0415
+    from matplotlib.colors import LogNorm, Normalize
 
     vals = vals[~np.isnan(vals)]
     vmin, vmax = arguments.get("vmin"), arguments.get("vmax")
@@ -119,7 +119,7 @@ def _well_step(res: Results, meta: dict[str, Any]) -> int | None:
 
 def _outline():
     """White halo that keeps well names readable on any background."""
-    from matplotlib import patheffects  # noqa: PLC0415
+    from matplotlib import patheffects
 
     return [patheffects.withStroke(linewidth=2.5, foreground="white")]
 
@@ -250,7 +250,7 @@ def tool_plot_well_curves(
         ax.set_xlabel("date" if use_dates else "time [days]")
     if use_dates:
         fig.autofmt_xdate()
-    from matplotlib.lines import Line2D  # noqa: PLC0415
+    from matplotlib.lines import Line2D
 
     shown = [w for w in wells if any(w in curves for curves in series.values())]
     fig.legend(
@@ -319,8 +319,8 @@ def _map_cells(grid: Grid, layer: int | None) -> tuple[np.ndarray, np.ndarray]:
 def tool_plot_well_placement(
     arguments: dict[str, Any], runs: dict[str, Any]
 ) -> tuple[dict[str, Any], bytes]:
-    from matplotlib.collections import PolyCollection  # noqa: PLC0415
-    from matplotlib.lines import Line2D  # noqa: PLC0415
+    from matplotlib.collections import PolyCollection
+    from matplotlib.lines import Line2D
 
     base = case_base(arguments, runs)
     res = Results(base)
@@ -530,8 +530,8 @@ def tool_plot_well_placement(
 def tool_plot_cell_slices(
     arguments: dict[str, Any], runs: dict[str, Any]
 ) -> tuple[dict[str, Any], bytes]:
-    from matplotlib.cm import ScalarMappable  # noqa: PLC0415
-    from matplotlib.collections import PolyCollection  # noqa: PLC0415
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.collections import PolyCollection
 
     base = case_base(arguments, runs)
     res = Results(base)
@@ -564,9 +564,7 @@ def tool_plot_cell_slices(
         if flat_index is not None or len(data) > 1:
             indices = [flat_index or 1]  # one slice through time
         else:  # up to six slices spread over the axis
-            indices = sorted(
-                {int(round(v)) for v in np.linspace(1, limit, min(limit, 6))}
-            )
+            indices = sorted({round(v) for v in np.linspace(1, limit, min(limit, 6))})
     panels = [(values, meta, index) for values, meta in data for index in indices]
     if len(panels) > MAX_PANELS:
         raise ToolError(
@@ -730,9 +728,9 @@ def _exterior_faces(
 def tool_plot_grid_3d(
     arguments: dict[str, Any], runs: dict[str, Any]
 ) -> tuple[dict[str, Any], bytes]:
-    from matplotlib.cm import ScalarMappable  # noqa: PLC0415
-    from matplotlib import colormaps  # noqa: PLC0415
-    from mpl_toolkits.mplot3d.art3d import Poly3DCollection  # noqa: PLC0415
+    from matplotlib import colormaps
+    from matplotlib.cm import ScalarMappable
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
     base = case_base(arguments, runs)
     res = Results(base)
@@ -896,7 +894,7 @@ def tool_plot_grid_3d(
         "grid_dims": grid.dims,
         "cells_shown": int(selected.sum()),
         "active_cells": grid.nactive,
-        "faces_drawn": int(len(verts)),
+        "faces_drawn": len(verts),
         "filters": filters,
         "value_range": [float(shown.min()), float(shown.max())],
         "color_range": [float(norm.vmin), float(norm.vmax)],

@@ -510,7 +510,7 @@ class Deployment:
 
 
 def server_parameters() -> Any:
-    from mcp import StdioServerParameters  # noqa: PLC0415
+    from mcp import StdioServerParameters
 
     how = os.environ.get("OPM_MCP_TEST_SERVER", "launcher")
     if how == "launcher":
@@ -530,7 +530,7 @@ def server_parameters() -> Any:
 
 async def scenario() -> bool:
     try:
-        from mcp import Client  # noqa: PLC0415
+        from mcp import Client
     except ImportError as exc:
         raise SystemExit(
             f"This test needs the 'mcp' package in {sys.executable}: {exc}. Run it with the "
@@ -544,7 +544,7 @@ async def scenario() -> bool:
 
 
 def test_deployment() -> None:
-    import pytest  # noqa: PLC0415
+    import pytest
 
     if os.environ.get("OPM_MCP_DEPLOYMENT_TEST") != "1":
         pytest.skip(

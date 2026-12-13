@@ -29,10 +29,10 @@ import os
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path, PurePosixPath
-
 from typing import Literal
 
 import pytest
@@ -40,8 +40,6 @@ from mcp import Client, StdioServerParameters
 from mcp.client.extension import ClaimContext, ClientExtension, ResultClaim
 from mcp.shared.exceptions import MCPError
 from mcp_types import CallToolResult, Request, RequestParams, Result
-
-import subprocess
 
 from opm_flow_mcp.clusters import (
     Cluster,
@@ -119,7 +117,10 @@ def test_remote_path_translation_errors() -> None:
     cluster = Cluster(config)
     assert isinstance(cluster.runner, SshRunner)
     assert cluster.runner.default_timeout == config.command_timeout_seconds
-    assert cluster.runner.remote_command(["bqueues", "-json"]) == "bash -lc 'bqueues -json'"
+    assert (
+        cluster.runner.remote_command(["bqueues", "-json"])
+        == "bash -lc 'bqueues -json'"
+    )
     # Remote commands run in a bash login shell, where the scheduler commands are on PATH.
     assert cluster.runner.wrap(["bqueues", "-json"])[-2:] == [
         "cluster",
@@ -1920,7 +1921,6 @@ def test_enforce_ssh_user_logs_in_as_this_user(monkeypatch) -> None:
     ).cluster.enforce_ssh_user
 
 
-
 @pytest.mark.parametrize(
     "hostname, message",
     [
@@ -1958,7 +1958,18 @@ def test_ssh_options_become_configuration_lines() -> None:
         "ConnectTimeout 15",
     ]
     assert ssh_option_lines(
-        ["-oPort=2200", "-o", "User me", "-p", "23", "-i", "~/.ssh/k", "-J", "a,b", "-A"]
+        [
+            "-oPort=2200",
+            "-o",
+            "User me",
+            "-p",
+            "23",
+            "-i",
+            "~/.ssh/k",
+            "-J",
+            "a,b",
+            "-A",
+        ]
     ) == [
         "Port 2200",
         "User me",
@@ -2122,7 +2133,9 @@ def test_enforce_ssh_user_without_user_variables(monkeypatch) -> None:
         Cluster(config)
     assert "<user>@computecluster" in str(err.value)
     # Not needed (and so no error) with a user in the hostname or without enforce_ssh_user.
-    own = Cluster(ClusterConfig.from_dict({**data, "hostname": "me@computecluster"}, "test"))
+    own = Cluster(
+        ClusterConfig.from_dict({**data, "hostname": "me@computecluster"}, "test")
+    )
     assert own.runner.target == "me@computecluster"
     off = Cluster(ClusterConfig.from_dict({**data, "enforce_ssh_user": False}, "test"))
     assert off.runner.target == "computecluster"

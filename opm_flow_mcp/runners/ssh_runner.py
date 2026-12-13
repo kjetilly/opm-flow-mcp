@@ -220,7 +220,13 @@ class SshRunner:
         """The ssh command line that does the same as running `cmd` here. Nothing runs it: it
         is the command shown in error messages, to be tried by hand in a terminal."""
         config = ["-F", self.ssh_config] if self.ssh_config else []
-        return ["ssh", *config, *self.ssh_options, self.target, self.remote_command(cmd)]
+        return [
+            "ssh",
+            *config,
+            *self.ssh_options,
+            self.target,
+            self.remote_command(cmd),
+        ]
 
     # -- the connection --
 
@@ -261,7 +267,7 @@ class SshRunner:
                     connection.open()
                     connection.transport.set_keepalive(self.KEEPALIVE_SECONDS)
                     self._connection = connection
-            except Exception as exc:  # noqa: BLE001 - every failure to connect is reported
+            except Exception as exc:  # Report every failure to connect.
                 raise CommandError(
                     f"Could not {what}: {self._explain(exc)}",
                     command=shown,
@@ -284,7 +290,7 @@ class SshRunner:
             if self._connection is not connection:
                 try:
                     connection.close()
-                except Exception:  # noqa: BLE001 - it is given up anyway
+                except Exception:  # The connection has already been retired.
                     logger.debug("closing the ssh connection failed", exc_info=True)
 
     def close(self) -> None:
@@ -381,7 +387,7 @@ class SshRunner:
                 stdout=_text(exc.result.stdout),
                 stderr=_text(exc.result.stderr),
             ) from exc
-        except Exception as exc:  # noqa: BLE001 - paramiko, socket and invoke thread errors
+        except Exception as exc:  # Paramiko, socket and Invoke thread errors.
             raise CommandError(
                 f"Could not {what}: the ssh connection to {self.target!r} was lost while the command "
                 f"ran, so it is not known whether it finished. Error: {type(exc).__name__}: {exc}",

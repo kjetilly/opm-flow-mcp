@@ -49,8 +49,7 @@ class LocalRunner:
                 cmd,
                 input=None if input is None else input.encode("utf-8"),
                 stdin=subprocess.DEVNULL if input is None else None,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 timeout=timeout,
                 check=False,
             )

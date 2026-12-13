@@ -77,7 +77,7 @@ def _import_opm() -> Any:
             sys.path.insert(0, p)
             added.append(p)
     try:
-        import opm.io.ecl as ecl  # noqa: PLC0415
+        from opm.io import ecl
     except ImportError as first:
         # The build tree may be built for another Python version: fall back to an installed
         # `opm` package (pip install opm) before giving up.
@@ -86,7 +86,7 @@ def _import_opm() -> Any:
         for name in [m for m in sys.modules if m == "opm" or m.startswith("opm.")]:
             del sys.modules[name]
         try:
-            import opm.io.ecl as ecl  # noqa: PLC0415
+            from opm.io import ecl
         except ImportError as exc:
             raise ToolError(
                 f"Could not import the opm-common Python bindings (opm.io.ecl): {exc}. Install them "
@@ -107,8 +107,8 @@ class ResdataReader:
 
     def __init__(self) -> None:
         try:
-            from resdata.resfile import ResdataFile  # noqa: PLC0415
-            from resdata.summary import Summary, SummaryVarType  # noqa: PLC0415
+            from resdata.resfile import ResdataFile
+            from resdata.summary import Summary, SummaryVarType
         except ImportError as exc:
             raise ToolError(
                 f"Could not import resdata: {exc}. Install it into this server's Python "
@@ -201,7 +201,7 @@ class _ResdataSummary:
         self._summary = summary
         keys = [
             k
-            for k in summary.keys()
+            for k in summary
             if not (
                 summary.var_type(k) in indexed_types and "," not in k.rsplit(":", 1)[-1]
             )

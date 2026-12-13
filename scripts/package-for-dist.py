@@ -151,7 +151,7 @@ def run(
     cmd: list[str], what: str, check: bool = True, **kwargs
 ) -> subprocess.CompletedProcess:
     say(f"{what}: {' '.join(cmd)}")
-    result = subprocess.run(cmd, stdin=subprocess.DEVNULL, **kwargs)
+    result = subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False, **kwargs)
     if check and result.returncode != 0:
         raise BuildError(f"{what} failed with exit code {result.returncode}")
     return result
@@ -159,7 +159,11 @@ def run(
 
 def python_output(python: str, code: str) -> str:
     result = subprocess.run(
-        [python, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True
+        [python, "-c", code],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if result.returncode != 0:
         raise BuildError(f"{python} -c {code!r} failed: {result.stderr.strip()}")
@@ -174,6 +178,7 @@ def target_interpreter(python: str, launch: ModuleType) -> dict:
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode != 0:
         raise BuildError(
@@ -319,7 +324,12 @@ def foreign_libraries(binary: Path, bundled: Path) -> list[str]:
     cmd = ["otool", "-L", str(binary)] if system == "darwin" else ["ldd", str(binary)]
     try:
         result = subprocess.run(
-            cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return [f"(could not run {cmd[0]}: {exc})"]
@@ -390,7 +400,7 @@ def output_reader(config: dict, path: Path, launch: ModuleType) -> str:
     """ "output_reader" of the configuration file, which says what the output tools need."""
     try:
         return launch.reader_from_config(config)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         raise BuildError(f"the server configuration {path}: {exc}") from None
 
 

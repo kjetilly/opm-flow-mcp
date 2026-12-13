@@ -57,8 +57,9 @@ def parse_messages(
             out[current_kind.lower() + "s"].append("\n".join(current).strip())
         current_kind, current = None, []
 
+    pattern = re.compile(rf"^({'|'.join(kinds)}):\s?(.*)$")
     for line in lines:
-        m = re.match(r"^(%s):\s?(.*)$" % "|".join(kinds), line)
+        m = pattern.match(line)
         if m:
             flush()
             current_kind, current = m.group(1), [m.group(2)]

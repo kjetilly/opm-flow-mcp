@@ -73,7 +73,8 @@ class Cluster:
                 "machine could not be determined: none of the environment variables LOGNAME, "
                 "USER, LNAME and USERNAME is set for the server, and the operating system did "
                 "not give one either. Write the user into the hostname "
-                f"(\"hostname\": \"<user>@{config.hostname}\"), or set 'enforce_ssh_user' to false."
+                f'("hostname": "<user>@{config.hostname}"), '
+                "or set 'enforce_ssh_user' to false."
             )
         return username
 

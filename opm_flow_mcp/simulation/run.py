@@ -34,15 +34,15 @@ class Run:
         self.started = time.time()
         self.ended: float | None = None
         self.cancelled_at: float | None = None
-        self._fh = open(self.stdout_path, "w")
-        self.proc = subprocess.Popen(
-            cmd,
-            stdout=self._fh,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            cwd=str(deck.parent),
-            start_new_session=True,
-        )
+        with self.stdout_path.open("w") as stdout:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdout=stdout,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                cwd=str(deck.parent),
+                start_new_session=True,
+            )
         logger.info(
             "run %s: started flow pid=%d deck=%s output_dir=%s cmd=%s",
             self.id,
@@ -56,7 +56,6 @@ class Run:
     def _reap(self) -> None:
         rc = self.proc.wait()
         self.ended = time.time()
-        self._fh.close()
         log_fn = logger.info if rc == 0 else logger.warning
         log_fn(
             "run %s: flow exited rc=%d after %.2f s (stdout log: %s)",

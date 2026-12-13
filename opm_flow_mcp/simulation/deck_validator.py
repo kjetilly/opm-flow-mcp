@@ -13,8 +13,8 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..runners import CommandError, LocalRunner
 from .. import settings
+from ..runners import CommandError, LocalRunner
 from ..settings import flow_binary, opmi_binary
 from .deck import resolve_deck
 
@@ -50,9 +50,10 @@ FLOW_DRY_RUN_ARGS = [
     "--enable-ecl-output=false",
 ]
 RE_FLOW_ERROR = re.compile(
-    r"^\s*(Error|Fatal error|Program threw an exception|terminate called)\b", re.I
+    r"^\s*(Error|Fatal error|Program threw an exception|terminate called)\b",
+    re.IGNORECASE,
 )
-RE_FLOW_WARNING = re.compile(r"^\s*Warning\b", re.I)
+RE_FLOW_WARNING = re.compile(r"^\s*Warning\b", re.IGNORECASE)
 
 
 def is_executable(path: Path) -> bool:
@@ -198,7 +199,7 @@ class DeckValidator:
         last_stage = stages[-1] if stages else None
 
         errors: list[str] = []
-        m = re.search(r"Opm input error thrown:\s*(.*)", stderr, re.S)
+        m = re.search(r"Opm input error thrown:\s*(.*)", stderr, re.DOTALL)
         if m:
             errors.append(m.group(1).strip())
         elif returncode != 0:

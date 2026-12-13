@@ -129,8 +129,10 @@ class LocalSubmitter(BaseSubmitter):
             ),
             "killed": (
                 True,
-                f"The job's processes were sent SIGTERM and, still running {CANCEL_GRACE_SECONDS} s "
-                "later, SIGKILL.",
+                (
+                    "The job's processes were sent SIGTERM and, still running "
+                    f"{CANCEL_GRACE_SECONDS} s later, SIGKILL."
+                ),
             ),
         }
         out: dict[str, dict[str, Any]] = {}
