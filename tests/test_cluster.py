@@ -6,6 +6,10 @@ reporting, and (opt-in) SLURM on a real host.
 LSF is tested against the dummy LSF in fake_lsf/ (bsub, bjobs, bqueues), run on this machine
 through the same Runner layering as a real cluster, just without ssh.
 
+ssh connections are made with fabric. They are tested against an sshd that the test starts on
+127.0.0.1 with keys of its own (skipped where there is no sshd), and the login shell handling
+with a stand-in for the fabric connection.
+
 The SLURM test needs a real SLURM host reachable with key-based ssh and is skipped unless
 OPM_MCP_TEST_SLURM_HOST is set:
 
@@ -23,7 +27,10 @@ import getpass
 import json
 import os
 import shlex
+import shutil
+import socket
 import sys
+import time
 from pathlib import Path, PurePosixPath
 
 from typing import Literal
@@ -110,9 +117,9 @@ def test_remote_path_translation_errors() -> None:
         "test",
     )
     cluster = Cluster(config)
-    assert isinstance(cluster.runner, SshRunner) and isinstance(
-        cluster.runner._run, LocalRunner
-    )
+    assert isinstance(cluster.runner, SshRunner)
+    assert cluster.runner.default_timeout == config.command_timeout_seconds
+    assert cluster.runner.remote_command(["bqueues", "-json"]) == "bash -lc 'bqueues -json'"
     # Remote commands run in a bash login shell, where the scheduler commands are on PATH.
     assert cluster.runner.wrap(["bqueues", "-json"])[-2:] == [
         "cluster",
@@ -557,15 +564,17 @@ def test_runner_errors_keep_full_output() -> None:
             [sys.executable, "-c", "print('plain text')"],
             what="read the test output",
         )
-    # ssh failures are explained as such (an unresolvable host makes ssh exit with 255)
+    # ssh failures are explained as such, also with check=False: there is no result to return
     ssh = SshRunner(
-        runner,
         "no-such-host.invalid",
         ssh_options=["-o", "BatchMode=yes", "-o", "ConnectTimeout=3"],
     )
-    with pytest.raises(CommandError, match="comes from ssh itself") as err:
-        ssh(["true"])
-    assert err.value.stderr.strip() != ""
+    with pytest.raises(
+        CommandError, match="the ssh connection to 'no-such-host.invalid' failed"
+    ) as err:
+        ssh(["true"], check=False)
+    assert err.value.stderr.strip() != "" and err.value.returncode is None
+    assert err.value.command[0] == "ssh" and err.value.command[-1] == "bash -lc true"
 
 
 # ---------------------------------------------------------------------------
@@ -1527,12 +1536,49 @@ def test_slurm_end_to_end(tmp_path: Path) -> None:
     )
 
 
-def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
+class FakeConnection:
+    """Stands in for the fabric Connection of an SshRunner: `run` runs the remote command line
+    on this machine the way sshd does (with sh, a bare PATH and the remote user's HOME)."""
+
+    is_connected = False
+
+    def __init__(self, home: Path, path: str) -> None:
+        self.env = {"HOME": str(home), "PATH": path}
+        self.transport = self
+        self.runs: list[dict] = []
+
+    def open(self) -> None:
+        self.is_connected = True
+
+    def close(self) -> None:
+        self.is_connected = False
+
+    def set_keepalive(self, seconds: int) -> None:
+        pass
+
+    def run(self, command: str, **options):
+        self.runs.append(options)
+        stdin = options["in_stream"]
+        done = subprocess.run(
+            ["sh", "-c", command],
+            env=self.env,
+            input=stdin.read() if stdin else "",
+            capture_output=True,
+            text=True,
+            encoding=options["encoding"],
+            timeout=options["timeout"],
+            check=False,
+        )
+        done.exited = done.returncode
+        return done
+
+
+def test_ssh_commands_run_in_a_login_shell(tmp_path: Path, monkeypatch) -> None:
     """A cluster where `ssh host bqueues` fails with "command not found" but
     `ssh host 'bash -lc "bqueues"'` works: the scheduler is only on the PATH that bash's login
-    files set up. A fake ssh stands in for the host: it runs the remote command line the way
-    sshd does (with sh, a bare PATH and the remote user's HOME), and the fake LSF is added to
-    PATH in that HOME's .bash_profile."""
+    files set up. A stand-in for the fabric connection is the host: it runs the remote command
+    line the way sshd does (with sh, a bare PATH and the remote user's HOME), and the fake LSF
+    is added to PATH in that HOME's .bash_profile."""
     home = tmp_path / "home"
     home.mkdir()
     python_dir = Path(
@@ -1544,18 +1590,12 @@ def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
         'export FAKE_LSF_QUEUES="normal:4,short:2"\n'
         'echo "Welcome to the cluster"\n'
     )  # a banner on stdout must not break the JSON parsing
-    ssh = tmp_path / "fake_ssh"
-    ssh.write_text(
-        '#!/bin/sh\n# usage: fake_ssh [options] host "command line"\n'
-        "for last; do :; done\n"
-        f'HOME="{home}" PATH="{python_dir}:/usr/bin:/bin" exec sh -c "$last"\n'
-    )
-    ssh.chmod(0o755)
+    host = FakeConnection(home, f"{python_dir}:/usr/bin:/bin")
+    monkeypatch.setattr(SshRunner, "connection", lambda self: host)
     data = {
         "scheduler": "lsf",
         "hostname": "computecluster",
-        "ssh_command": str(ssh),
-        "ssh_options": [],
+        "ssh_command": "/usr/bin/ssh",  # from before fabric: still accepted, not used
         "queues": [
             {"name": "normal", "cores_per_node": 4},
             {"name": "short", "cores_per_node": 2},
@@ -1570,6 +1610,14 @@ def test_ssh_commands_run_in_a_login_shell(tmp_path: Path) -> None:
     assert all(q["scheduler_info"] for q in queues["queues"]), (
         queues
     )  # the live bqueues answer
+    # One connection for all commands. fabric is kept away from the server's own stdin and
+    # stdout, which belong to the MCP client.
+    assert host.is_connected and cluster.runner._connection is host
+    assert all(
+        run["in_stream"] is False and run["hide"] is True and run["pty"] is False
+        for run in host.runs
+    )
+    assert host.runs[0]["timeout"] == cluster.config.command_timeout_seconds
     # Files on the host are reached through the same login shell, with ls, tail and mkdir; the
     # banner from .bash_profile is not mistaken for their output.
     files = cluster.files
@@ -1744,13 +1792,18 @@ def test_local_cluster_files_need_no_commands(tmp_path: Path) -> None:
 
 
 def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
-    """cluster.ssh_config is given to ssh as -F <file>; a relative path is relative to the plugin
-    root (where package-for-dist.py puts the bundled copy), and the file must exist."""
+    """cluster.ssh_config is the ssh configuration that fabric connects with, read instead of
+    ~/.ssh/config (as `ssh -F <file>` does; that is the command shown in error messages). A
+    relative path is relative to the plugin root (where package-for-dist.py puts the bundled
+    copy), and the file must exist."""
     from opm_flow_mcp.clusters.cluster_config import PLUGIN_ROOT
 
     assert (PLUGIN_ROOT / "opm_flow_mcp").is_dir()
     ssh_config = tmp_path / "ssh_config"
-    ssh_config.write_text("Host computecluster\n    HostName login.example.org\n")
+    ssh_config.write_text(
+        "Host computecluster\n    HostName login.example.org\n    User clusterme\n"
+        "    Port 2222\n    ConnectTimeout 99\n"
+    )
     data = {
         "scheduler": "slurm",
         "hostname": "computecluster",
@@ -1774,8 +1827,31 @@ def test_ssh_config_is_passed_to_ssh(tmp_path: Path) -> None:
     ]
     cluster.runner.login_shell = False
     assert cluster.runner.wrap(["squeue"])[:3] == ["ssh", "-F", str(ssh_config)]
-    assert str(ssh_config) in cluster.runner.hint(255)
-    # Without ssh_config there is no -F, and ssh reads ~/.ssh/config as usual.
+    assert str(ssh_config) in cluster.runner._explain(OSError("no route"))
+    # The fabric connection has the host, user and port of the file; ssh_options (here the
+    # default ones, with ConnectTimeout=15) take precedence over it.
+    connection = cluster.runner.connection()
+    assert (connection.host, connection.user, connection.port) == (
+        "login.example.org",
+        "clusterme",
+        2222,
+    )
+    assert connection.connect_timeout == 15 and not connection.is_connected
+    # fabric alone would accept any host key: an unknown host is refused instead.
+    import paramiko
+
+    assert isinstance(connection.client._policy, paramiko.RejectPolicy)
+    options = ["-o", "StrictHostKeyChecking=accept-new", "-p", "2200", "-l", "optme"]
+    cluster = Cluster(
+        ClusterConfig.from_dict(
+            {**data, "ssh_config": str(ssh_config), "ssh_options": options}, "test"
+        )
+    )
+    connection = cluster.runner.connection()
+    assert (connection.user, connection.port) == ("optme", 2200)
+    assert connection.connect_timeout == 99
+    assert not isinstance(connection.client._policy, paramiko.RejectPolicy)
+    # Without ssh_config there is no -F, and ~/.ssh/config is read as usual.
     assert "-F" not in Cluster(ClusterConfig.from_dict(data, "test")).runner.wrap(
         ["squeue"]
     )
@@ -1825,9 +1901,11 @@ def test_enforce_ssh_user_logs_in_as_this_user(monkeypatch) -> None:
     assert runner.username == "localme" and runner.target == "localme@computecluster"
     assert runner.wrap(["squeue"])[-2:] == ["localme@computecluster", "bash -lc squeue"]
     assert (
-        "'localme@computecluster'" in runner.hint(255)
+        "'localme@computecluster'" in runner._explain(OSError("no route"))
         and "localme@computecluster" in runner.where
     )
+    # The user name given to fabric takes precedence over a User line in the ssh configuration.
+    assert runner.connection().user == "localme"
     runner.login_shell = False
     assert runner.wrap(["squeue"])[-2:] == ["localme@computecluster", "squeue"]
     # A user in the hostname is kept.
@@ -1846,6 +1924,196 @@ def test_enforce_ssh_user_logs_in_as_this_user(monkeypatch) -> None:
         {"cluster": {**data, "enforce_ssh_user": True}}, "test"
     ).cluster.enforce_ssh_user
 
+
+
+@pytest.mark.parametrize(
+    "hostname, message",
+    [
+        ("@computecluster", "empty user name before '@'"),
+        (" @computecluster", "empty user name before '@'"),
+        ("me@", "empty host name after '@'"),
+        ("-computecluster", "starts with '-'"),
+        ("compute cluster", "blanks or invisible characters"),
+        ("me@compute\u200bcluster", "blanks or invisible characters"),
+    ],
+)
+def test_hostname_that_ssh_rejects(hostname: str, message: str) -> None:
+    """A destination that ssh only answers with its usage text is a configuration error."""
+    data = {"scheduler": "slurm", "queues": [{"name": "q", "cores_per_node": 4}]}
+    with pytest.raises(ConfigError, match=message):
+        ClusterConfig.from_dict({**data, "hostname": hostname}, "test")
+
+
+def test_hostname_is_stripped() -> None:
+    data = {"scheduler": "slurm", "queues": [{"name": "q", "cores_per_node": 4}]}
+    for hostname in (" computecluster ", "computecluster\r\n", "me@computecluster"):
+        config = ClusterConfig.from_dict({**data, "hostname": hostname}, "test")
+        assert config.hostname == hostname.strip()
+        assert Cluster(config).runner.wrap(["squeue"])[-2] == hostname.strip()
+
+
+def test_ssh_options_become_configuration_lines() -> None:
+    """ssh_options are written as on the ssh command line. There is no command line any more
+    (fabric connects), so each one is turned into a line of ssh configuration, and one that
+    has no such line is a configuration error."""
+    from opm_flow_mcp.runners.ssh_runner import ssh_option_lines
+
+    assert ssh_option_lines(list(SshRunner.DEFAULT_OPTIONS)) == [
+        "BatchMode yes",
+        "ConnectTimeout 15",
+    ]
+    assert ssh_option_lines(
+        ["-oPort=2200", "-o", "User me", "-p", "23", "-i", "~/.ssh/k", "-J", "a,b", "-A"]
+    ) == [
+        "Port 2200",
+        "User me",
+        "Port 23",
+        "IdentityFile ~/.ssh/k",
+        "ProxyJump a,b",
+        "ForwardAgent yes",
+    ]
+    assert ssh_option_lines(["-q", "-T", "-l", "me"]) == ["User me"]
+    data = {
+        "scheduler": "slurm",
+        "hostname": "computecluster",
+        "queues": [{"name": "q", "cores_per_node": 4}],
+    }
+    for bad, message in (
+        (["-v"], "the ssh option '-v' is not supported"),
+        (["-F", "file"], "the ssh option '-F' is not supported"),
+        (["BatchMode=yes"], "the ssh option 'BatchMode=yes' is not supported"),
+        (["-o"], "the ssh option '-o' needs one 'Key=Value'"),
+        (["-o", "BatchMode"], "the ssh option '-o' needs one 'Key=Value'"),
+        (["-p"], "the ssh option '-p' needs a value"),
+    ):
+        with pytest.raises(ConfigError, match=f"'ssh_options': {message}"):
+            ClusterConfig.from_dict({**data, "ssh_options": bad}, "test")
+    config = ClusterConfig.from_dict({**data, "ssh_options": []}, "test")
+    assert Cluster(config).runner.option_lines == []
+
+
+@pytest.fixture
+def sshd(tmp_path: Path):
+    """An sshd on 127.0.0.1 that logs this user in with a key made for the test. Gives the path
+    of an ssh configuration file whose host `testhost` is that sshd; the host key is not in
+    its known_hosts file yet."""
+    program = shutil.which("sshd") or "/usr/sbin/sshd"
+    if not Path(program).is_file() or shutil.which("ssh-keygen") is None:
+        pytest.skip("needs sshd and ssh-keygen")
+    for key in ("host_key", "user_key"):
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / key)],
+            check=True,
+        )
+    authorized = tmp_path / "authorized_keys"
+    authorized.write_text((tmp_path / "user_key.pub").read_text())
+    authorized.chmod(0o600)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    (tmp_path / "sshd_config").write_text(
+        f"Port {port}\nListenAddress 127.0.0.1\nHostKey {tmp_path / 'host_key'}\n"
+        f"AuthorizedKeysFile {authorized}\nPidFile {tmp_path / 'sshd.pid'}\n"
+        "StrictModes no\nUsePAM no\nPasswordAuthentication no\n"
+        "KbdInteractiveAuthentication no\n"
+    )
+    server = subprocess.Popen(
+        [program, "-D", "-e", "-f", str(tmp_path / "sshd_config")],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.time() + 10
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                if server.poll() is not None or time.time() > deadline:
+                    pytest.skip("sshd does not start for this user")
+                time.sleep(0.1)
+        ssh_config = tmp_path / "ssh_config"
+        ssh_config.write_text(
+            f"Host testhost\n    HostName 127.0.0.1\n    Port {port}\n"
+            f"    IdentityFile {tmp_path / 'user_key'}\n"
+            f"    UserKnownHostsFile {tmp_path / 'known_hosts'}\n"
+        )
+        yield ssh_config
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_ssh_through_fabric(sshd: Path, tmp_path: Path) -> None:
+    """Commands on a host, over a real ssh connection made with fabric: the host key check,
+    key-based login, standard input, return codes, timeouts, and one connection for it all."""
+    known_hosts = tmp_path / "known_hosts"
+    strict = SshRunner("testhost", ssh_config=str(sshd))
+    with pytest.raises(CommandError, match="the host is not in known_hosts") as err:
+        strict(["true"])
+    assert "SSHException" in err.value.stderr and not known_hosts.exists()
+
+    # accept-new: the key of the unknown host is appended to known_hosts ...
+    known_hosts.write_text("# kept\n")
+    accepting = SshRunner(
+        "testhost",
+        ssh_config=str(sshd),
+        ssh_options=["-o", "StrictHostKeyChecking=accept-new"],
+    )
+    assert accepting(["echo", "hello wörld", "a b!"]).stdout == "hello wörld a b!\n"
+    lines = known_hosts.read_text().splitlines()
+    assert lines[0] == "# kept" and len(lines) == 2 and "ssh-ed25519" in lines[1]
+    accepting.close()
+    # ... and a key that differs from the known one is refused, also with accept-new.
+    other = (tmp_path / "user_key.pub").read_text().split()[1]
+    known_hosts.write_text(f"{lines[1].split()[0]} ssh-ed25519 {other}\n")
+    with pytest.raises(CommandError, match="does not match the one in known_hosts"):
+        accepting(["true"])
+    known_hosts.write_text(lines[1] + "\n")
+
+    result = strict(["sh", "-c", "echo out; echo err >&2; exit 3"], check=False)
+    assert (result.returncode, result.stdout, result.stderr) == (3, "out\n", "err\n")
+    connection = strict._connection
+    assert connection.is_connected
+    with pytest.raises(CommandError, match="exited with return code 3") as err:
+        strict(["sh", "-c", "echo out; echo err >&2; exit 3"], what="try it")
+    assert "Could not try it on testhost" in str(err.value)
+    assert (err.value.stdout, err.value.stderr) == ("out\n", "err\n")
+    # A job script on standard input arrives whole, with its line ends, and quickly.
+    script = "#!/bin/bash\n" + "echo 'line æøå'\n" * 500
+    started = time.time()
+    assert strict(["cat"], input=script).stdout == script
+    assert time.time() - started < 10
+    assert strict._connection is connection  # the same connection for every command
+    with pytest.raises(CommandError, match="Return code 127 means"):
+        strict(["no-such-command-xyz"])
+    with pytest.raises(CommandError, match="did not finish within 0.5 s"):
+        strict(["sleep", "20"], timeout=0.5)
+    # After a timeout, and after a lost connection, the next command connects again.
+    assert strict._connection is None
+    assert strict(["echo", "again"]).stdout == "again\n"
+    strict._connection.transport.close()
+    assert strict(["echo", "once more"]).stdout == "once more\n"
+
+    # The file operations of a cluster go through the same connection.
+    data = {
+        "scheduler": "local",
+        "hostname": "testhost",
+        "ssh_config": str(sshd),
+        "queues": [{"name": "q", "cores_per_node": 1}],
+    }
+    files = Cluster(ClusterConfig.from_dict(data, "test")).files
+    out = tmp_path / "out"
+    files.mkdir(str(out))
+    (out / "CASE.job.log").write_text("first\nlast\n")
+    assert [f["name"] for f in files.list(str(out))] == ["CASE.job.log"]
+    assert files.tail(str(out / "CASE.job.log"), max_bytes=5)["text"] == "last\n"
+
+    # Without a key that the host accepts, the login is refused; no password is asked for.
+    (tmp_path / "authorized_keys").write_text("")
+    with pytest.raises(CommandError, match="the login was refused"):
+        SshRunner("testhost", ssh_config=str(sshd))(["true"])
 
 
 def test_enforce_ssh_user_without_user_variables(monkeypatch) -> None:
@@ -1872,6 +2140,8 @@ def test_enforce_ssh_user_without_user_variables(monkeypatch) -> None:
     monkeypatch.setenv("USERNAME", "envuser\r\n")
     assert Cluster(config).runner.target == "envuser@computecluster"
     monkeypatch.setenv("USERNAME", "  ")
+    assert Cluster(config).runner.target == "winuser@computecluster"
+    monkeypatch.setenv("USERNAME", "\ufeff")  # invisible: skipped like a blank
     assert Cluster(config).runner.target == "winuser@computecluster"
 
     def no_login() -> str:

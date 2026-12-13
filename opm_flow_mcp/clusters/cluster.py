@@ -44,7 +44,6 @@ class Cluster:
         self.runner = runner or get_runner(
             config.hostname,
             timeout=config.command_timeout_seconds,
-            ssh_command=config.ssh_command,
             ssh_options=config.ssh_options,
             ssh_config=config.ssh_config,
             shell_init=config.shell_init,

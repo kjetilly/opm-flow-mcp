@@ -14,14 +14,13 @@ def get_runner(
 ) -> LocalRunner | SshRunner:
     """The runner for commands on `hostname`, or on this machine when hostname is None.
 
-    ssh_settings (username, ssh_command, ssh_options, ssh_config, shell_init, login_shell) are
-    passed to SshRunner.
+    ssh_settings (username, ssh_options, ssh_config, shell_init, login_shell) are passed to
+    SshRunner, which connects with fabric.
     """
-    local = LocalRunner(default_timeout=timeout)
     if hostname is None:
-        return local
+        return LocalRunner(default_timeout=timeout)
     return SshRunner(
-        local,
         hostname,
+        default_timeout=timeout,
         **{k: v for k, v in ssh_settings.items() if v is not None},
     )

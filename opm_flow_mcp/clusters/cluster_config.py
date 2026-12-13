@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..runners.ssh_runner import ssh_option_lines
 from .path_map import PathMap, PathMapping
 
 SCHEDULERS = ("slurm", "lsf", "local")
@@ -54,7 +55,7 @@ class ClusterConfig:
     flow_binary: str = "flow"
     mpi_command: list[str] = field(default_factory=lambda: ["mpirun", "-np", "{cores}"])
     python: str | None = None  # no longer used; accepted so older files still load
-    ssh_command: str | None = None
+    ssh_command: str | None = None  # no longer used (fabric connects); accepted as python is
     ssh_options: list[str] | None = None
     ssh_config: str | None = None
     shell_init: str | None = None
@@ -162,9 +163,8 @@ class _Parser:
         return list(value)
 
     def ssh_config(self, value: Any) -> str:
-        """The ssh configuration file for `ssh -F`, as an absolute path. A relative path is
-        relative to the plugin root; the file must exist (ssh would otherwise fail with return
-        code 255, which reads like a failed connection)."""
+        """The ssh configuration file (read instead of ~/.ssh/config, as with `ssh -F`), as an
+        absolute path. A relative path is relative to the plugin root; the file must exist."""
         self.expect(
             isinstance(value, str) and value.strip() != "",
             f"'ssh_config' must be the path of an ssh configuration file, got {value!r}",
@@ -182,6 +182,30 @@ class _Parser:
             ),
         )
         return str(path)
+
+    def hostname(self, value: str) -> str:
+        """The ssh destination `host` or `user@host`, without surrounding blanks. Checked here
+        because a bad one (e.g. "@host", whose user name is empty, or "-host", which ssh takes
+        for an option) otherwise fails later, as a connection error that does not name it."""
+        host = value.strip()
+        user, at, name = host.rpartition("@")
+        self.expect(
+            not host.startswith("-"),
+            f"'hostname' {value!r} starts with '-', which ssh takes for an option",
+        )
+        self.expect(
+            all(ch.isprintable() and not ch.isspace() for ch in host),
+            f"'hostname' {value!r} contains blanks or invisible characters",
+        )
+        self.expect(
+            not at or (user != "" and name != ""),
+            f"'hostname' {value!r} has an empty "
+            + ("user name before" if user == "" else "host name after")
+            + " '@'. Write \"host\" or "
+            "\"user@host\"; to log in as the user running this server, write the host alone "
+            "and set 'enforce_ssh_user' to true.",
+        )
+        return host
 
     def queue(self, q: Any, where: str, names: list[str]) -> Queue:
         self.expect(isinstance(q, dict), f"{where} must be an object")
@@ -241,6 +265,8 @@ class _Parser:
             hostname is None or (isinstance(hostname, str) and hostname.strip() != ""),
             "'hostname' must be a non-empty string, or null/absent to run the commands on this machine",
         )
+        if hostname is not None:
+            hostname = self.hostname(hostname)
 
         raw_queues = data.get("queues")
         self.expect(
@@ -275,6 +301,11 @@ class _Parser:
         for key in ("mpi_command", "ssh_options", "setup_commands"):
             if data.get(key) is not None:
                 setattr(config, key, self.str_list(data[key], key))
+        if config.ssh_options is not None:
+            try:  # there is no ssh command line: each option must have a configuration line
+                ssh_option_lines(config.ssh_options)
+            except ValueError as exc:
+                self.expect(False, f"'ssh_options': {exc}")
         if data.get("ssh_config") is not None:
             config.ssh_config = self.ssh_config(data["ssh_config"])
         for key in ("login_shell", "enforce_ssh_user"):

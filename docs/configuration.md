@@ -92,7 +92,7 @@ capitals, and each `submit_job` result notes that the job ran on this machine.
 | Key | Meaning |
 |---|---|
 | `scheduler` | `slurm`, `lsf` or `local` (no queueing system). Required. |
-| `hostname` | Host to reach with ssh. Leave it out to run the scheduler commands on this machine. One host per file. |
+| `hostname` | Host to reach with ssh, `host` or `user@host`. Leave it out to run the scheduler commands on this machine. One host per file. A hostname that ssh would only answer with its usage text (`@host`, `user@`, a leading `-`, blanks inside) is rejected when the configuration is read. |
 | `enforce_ssh_user` | `true`: ssh is run as `ssh <user>@<hostname>`, with the name of the user running the server on this machine: Python's `getpass.getuser()` (the environment variables `LOGNAME`, `USER`, `LNAME`, `USERNAME`), else what the operating system reports (`os.getlogin()`, which on Windows works without those variables). If neither gives a name, the cluster tools report a configuration error instead of running ssh without a user. The user name on the command line takes precedence over a `User` line in `ssh_config` or `~/.ssh/config`. `false` (default): ssh is given the hostname alone and picks the user as usual (a `User` line, else the local user name). Either way, a `hostname` of the form `user@host` is used as it is. |
 | `queues` | One entry per queue/partition: `name`, `cores_per_node` (required), and optionally `memory_gb_per_node`, `max_wall_time_minutes`, `description`, `submit_args` (extra `sbatch`/`bsub` arguments). |
 | `default_queue` | Queue used when a call names none. |
@@ -102,13 +102,35 @@ capitals, and each `submit_job` result notes that the job ran on this machine.
 | `work_dir` | Where output directories go when a call gives no `output_dir`. Default: `opm_flow_mcp_runs/` next to the deck. |
 | `path_map` | Optional `{"local", "remote"}` prefixes. A deck or output path below a `local` prefix is rewritten to the `remote` one; the longest prefix wins; drive letters compare case-insensitively and `\` becomes `/`. A path that is already absolute on the server passes through. |
 | `python` | No longer used: file access on the host uses `ls`, `tail` and `mkdir`, not Python. Still accepted so older configuration files load. |
-| `login_shell` | `true` (default): every command on the host runs as `ssh <hostname> bash -lc '<command>'`, i.e. in a bash login shell. The shell ssh starts for a command is not a login shell, and on many clusters it has neither the scheduler (`bsub`, `bqueues`, `sbatch`, …) nor the module system on its `PATH` (`ssh host bqueues` says "command not found" while `ssh host 'bash -lc "bqueues"'` works). It also makes the commands independent of the account's own shell (csh/tcsh). `false`: pass the command to the remote shell as it is. |
-| `ssh_command`, `ssh_options`, `shell_init` | ssh executable, its options (default `-o BatchMode=yes -o ConnectTimeout=15`), and a shell line run before every remote command, inside the login shell (e.g. `module load lsf`). |
-| `ssh_config` | Optional ssh configuration file, passed to ssh as `-F <file>`, for example with the `Host` entry of the cluster (`HostName`, `User`, `ProxyJump`, …; `User` is overridden by `enforce_ssh_user`). A relative path is relative to the plugin root (the folder that holds `opm_flow_mcp/`, the project directory in a checkout), like `local.flow_binary`. The file must exist, otherwise the configuration is rejected. ssh then reads this file instead of `~/.ssh/config` and `/etc/ssh/ssh_config`; an `Include ~/.ssh/config` line in it brings the user's own settings back. [package-for-dist.py](packaging.md#bundling-the-ssh-configuration) puts the file into the plugin. |
+| `login_shell` | `true` (default): every command on the host runs as `bash -lc '<command>'`, i.e. in a bash login shell. The shell sshd starts for a command is not a login shell, and on many clusters it has neither the scheduler (`bsub`, `bqueues`, `sbatch`, …) nor the module system on its `PATH` (`ssh host bqueues` says "command not found" while `ssh host 'bash -lc "bqueues"'` works). It also makes the commands independent of the account's own shell (csh/tcsh). `false`: pass the command to the remote shell as it is. |
+| `shell_init` | A shell line run before every remote command, inside the login shell (e.g. `module load lsf`). |
+| `ssh_options` | Options for the connection, written as on the ssh command line; default `["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]`. They take precedence over the ssh configuration files. Supported are `-o Key=Value` (any key of an ssh configuration file), `-p` (Port), `-i` (IdentityFile), `-l` (User), `-J` (ProxyJump), `-A`/`-a` (ForwardAgent) and, without effect, `-q`, `-T`, `-x`, `-n`. Any other option is rejected when the configuration is read: there is no ssh command line it could go on (see below). |
+| `ssh_config` | Optional ssh configuration file, for example with the `Host` entry of the cluster (`HostName`, `User`, `ProxyJump`, …; `User` is overridden by `enforce_ssh_user`). A relative path is relative to the plugin root (the folder that holds `opm_flow_mcp/`, the project directory in a checkout), like `local.flow_binary`. The file must exist, otherwise the configuration is rejected. It is read instead of `~/.ssh/config` and `/etc/ssh/ssh_config` (as with `ssh -F <file>`). [package-for-dist.py](packaging.md#bundling-the-ssh-configuration) puts the file into the plugin. |
+| `ssh_command` | No longer used: the server does not run the ssh program. Still accepted so older configuration files load. |
 | `command_timeout_seconds` | Timeout for each scheduler/ssh command. Default 60. |
 
-ssh must work without a password prompt (key or agent); `BatchMode=yes` makes it fail at once
-otherwise.
+### How the ssh connection is made
+
+The server connects with the Python package [fabric](https://www.fabfile.org/) (paramiko
+underneath); the `ssh` program is not run and need not be installed. One connection is opened
+for the first command and used for all the following ones, and it is opened again when it was
+lost. The `command: ssh …` line of an error message is the ssh command that does the same, to
+try by hand in a terminal.
+
+- **Configuration.** `~/.ssh/config` and `/etc/ssh/ssh_config` are read (or `ssh_config`
+  instead). Of the keys in them, these have an effect:
+  `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `ProxyCommand`, `ConnectTimeout`,
+  `ForwardAgent`, `StrictHostKeyChecking` and `UserKnownHostsFile`. Other keys (for example
+  `Include`, `IdentitiesOnly`, `ControlMaster`, `HostKeyAlias`, `Match exec`) are read and
+  ignored.
+- **Login.** With a key: an ssh agent, a key named with `IdentityFile`, or a default key file
+  (`~/.ssh/id_ed25519`, …). Nobody can type a password or the passphrase of a key, and none is
+  asked for; the connection fails at once instead (what `BatchMode=yes` does for ssh).
+- **Host keys.** The host, and every `ProxyJump` host, must be in `~/.ssh/known_hosts` (or
+  `/etc/ssh/ssh_known_hosts`), else the connection is refused: log in once with `ssh <hostname>`
+  in a terminal and accept the key. With `"-o", "StrictHostKeyChecking=accept-new"` in
+  `ssh_options` the key of an unknown host is accepted and appended to `known_hosts`. A key
+  that differs from the known one is always refused.
 
 ## Environment variables
 

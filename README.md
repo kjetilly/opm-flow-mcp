@@ -219,7 +219,7 @@ of these wins:
   reach with ssh (leave it out to run the scheduler commands here; `enforce_ssh_user: true` logs
   in as `<local user>@<hostname>`, the user from `getpass.getuser()`), the `queues`, the commands to
   run before flow, a `path_map` from local paths to cluster paths and, optionally, an
-  `ssh_config` file that is passed to ssh as `-F` (and bundled into the plugin by
+  `ssh_config` file that is read instead of `~/.ssh/config` (and bundled into the plugin by
   `package-for-dist.py`). ssh must work without a password prompt (key or agent).
 
 | `local.enabled` | `cluster` section | Result |

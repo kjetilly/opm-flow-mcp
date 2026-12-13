@@ -75,7 +75,8 @@ The other test files:
   the job tools. LSF is tested against a dummy LSF in
   [fake_lsf/](https://github.com/kjetilly/opm-flow-mcp/tree/main/fake_lsf) (`bsub`, `bjobs`,
   `bqueues`, `bkill` that run the job with bash and answer in LSF's JSON), on this machine and
-  without ssh. `cancel_run` and `cancel_job` are tested with a stand-in flow that sleeps until it
+  without ssh. The ssh connection (fabric) is tested against an sshd that the test starts on
+  127.0.0.1 with keys of its own; that test is skipped where there is no `sshd`. `cancel_run` and `cancel_job` are tested with a stand-in flow that sleeps until it
   is stopped, so the test can check that the process is really gone. The SLURM test needs a real
   host and is skipped unless you name one:
 

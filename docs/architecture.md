@@ -166,7 +166,7 @@ opm_flow_mcp/
       plots.py               well curves, well placement, several slices, 3D view
   runners/               how commands are executed
     local_runner.py        LocalRunner (subprocess.run)
-    ssh_runner.py          SshRunner (ssh <hostname> command)
+    ssh_runner.py          SshRunner (fabric connection to <hostname>)
     get_runner.py          get_runner(hostname)
     command_error.py       CommandError: explanation + command, return code, stdout, stderr
     json_output.py         run_json / parse_json

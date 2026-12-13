@@ -17,15 +17,17 @@ flowchart LR
     S --> LO["LocalSubmitter<br/>bash, detached"]
     SL & LS & LO --> R{"Runner"}
     R --> LR["LocalRunner<br/>subprocess"]
-    R --> SR["SshRunner<br/>ssh &lt;hostname&gt; command"] --> LR
+    R --> SR["SshRunner<br/>fabric connection to &lt;hostname&gt;"]
 ```
 
 - A **runner** ([runners/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/runners))
   is a callable with the signature of `subprocess.run`: `runner(cmd, input=…, timeout=…, check=…)`.
-  `LocalRunner` calls `subprocess.run`. `SshRunner` wraps another runner and turns each command
-  into `ssh <hostname> <command>`, or `ssh <user>@<hostname> <command>` with the local user name
-  when `enforce_ssh_user` is set. `get_runner(hostname)` returns the right one. Nothing else in
-  the server calls `subprocess` for these commands, so a test can pass any callable in its place.
+  `LocalRunner` calls `subprocess.run`. `SshRunner` runs each command on `<hostname>` over an
+  ssh connection that it makes with the Python package fabric and keeps open (as
+  `<user>@<hostname>` with the local user name when `enforce_ssh_user` is set); see
+  [how the ssh connection is made](configuration.md#how-the-ssh-connection-is-made).
+  `get_runner(hostname)` returns the right one. Nothing else in the server calls `subprocess`
+  or fabric for these commands, so a test can pass any callable in its place.
 - A **submitter** ([clusters/](https://github.com/kjetilly/opm-flow-mcp/tree/main/opm_flow_mcp/clusters))
   knows one queueing system and is given a runner: `SlurmSubmitter(runner)`. Calling it submits a
   job (`job_id = submitter(spec)`); `status()` and `queue_info()` ask the scheduler, and
@@ -128,7 +130,11 @@ sbatch: error: Batch job submission failed: Invalid partition name specified
 <empty>
 ```
 
-ssh connection failures (return code 255), missing executables, timeouts, output that is not
+For a command on an ssh host, the `command:` line is the ssh command that does the same as
+what the server sent over its fabric connection, so it can be tried in a terminal.
+
+ssh connection failures (unknown or unreachable host, refused login, host key not in
+`known_hosts`; these have no return code), missing executables, timeouts, output that is not
 valid JSON, an invalid configuration file and bad requests (unknown queue, too many cores,
 missing deck, untranslatable path) each get their own explanation. A broken configuration file
 does not stop the server: the instructions carry a warning, and every tool that would run
