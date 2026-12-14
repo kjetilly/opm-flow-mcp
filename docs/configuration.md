@@ -6,19 +6,22 @@ tree next to the project or from `PATH`.
 
 ## The configuration file
 
-The server reads the first of:
+The server uses the first applicable source in this order.
 
-1. `--config FILE` on the command line (of `scripts/launch.py` or of `opm-flow-mcp`),
-2. the `OPM_MCP_CONFIG` environment variable,
-3. `config.json` in the data directory (`OPM_MCP_DATA_DIR`, which the launcher sets), if there
-   is one. This is for clients that cannot pass options or environment variables to a server.
+1. `--config FILE` on the command line of `scripts/launch.py` or `opm-flow-mcp`.
+2. The `OPM_MCP_CONFIG` environment variable.
+3. `config.json` in `OPM_MCP_DATA_DIR`, if the variable is set and the file exists.
+   The [launcher](packaging.md#the-launcher) sets the variable automatically.
 
-`list_queues` reports which file is in use. The file is read when the server starts. A broken
-file does not stop the server: its instructions carry a warning, and every tool that needs the configuration
-reports the error in full.
+The [plugin manifest](packaging.md#agent-plugins-100-package) explicitly selects
+`local-config.json`. Running the launcher directly without arguments uses the lookup
+above. An unreadable or invalid selection produces a startup warning and an error on
+tools that require the configuration. Restart the server after changing the file.
 
+All three top-level keys are optional. For a local setup you can omit `cluster`
+entirely. Adapt the following example or
 [config.example.json](https://github.com/kjetilly/opm-flow-mcp/blob/main/config.example.json)
-has every key. The file has three optional top-level keys:
+for a site with a cluster. The server rejects unknown keys.
 
 ```json
 {
@@ -49,40 +52,38 @@ has every key. The file has three optional top-level keys:
 
 | Key | Meaning |
 |---|---|
-| `enabled` | `true` by default. With `false` only cluster runs are possible: the `run_deck` and `cancel_run` tools are not offered at all, and `flow_options` describes the cluster's flow. Needs a `cluster` section. |
-| `flow_binary` | Path of flow on this machine. Takes precedence over `OPM_FLOW_BINARY`. A relative path with a directory part, such as `flow/bin/flow`, is relative to the plugin root (the directory that holds `opm_flow_mcp/`; that is how a [bundled flow](packaging.md#bundling-flow) is found); a bare name such as `flow` is looked up on `PATH`. |
+| `enabled` | Defaults to `true`. With `false`, a `cluster` is required. The server hides `run_deck` and `cancel_run`, and `flow_options` accepts only the cluster target. Validation still runs locally and requires `opmi` because the Flow dry run is disabled. |
+| `flow_binary` | Local Flow executable. Overrides `OPM_FLOW_BINARY`. The server resolves paths such as `flow/bin/flow` relative to the plugin root, the directory containing `opm_flow_mcp/`. It looks up a bare name such as `flow` on `PATH`. |
 
 ### `output_reader`
 
-`output_reader` says which Python package reads flow's output files for the output tools
-(`output_inventory`, `extract_*`, `plot_*`; see
-[Reading the output files](simulations.md#reading-the-output-files)):
+This key selects the reader for [inventory, extraction and plotting](simulations.md#reading-the-output-files).
+It has no effect on `simulation_status` or `simulation_result`, which read text logs.
 
 | Value | Meaning |
 |---|---|
-| `"opm"` | The default. `opm.io.ecl` from the opm-common Python bindings: the `opm` package, or a build tree (`OPM_PYTHON_PATH`). Reads `ESMRY` summaries too. |
-| `"resdata"` | [resdata](https://github.com/equinor/resdata). Has wheels where `opm` has none and needs no Homebrew libraries on macOS; reads `SMSPEC`/`UNSMRY` summaries, not `ESMRY`. |
-| `"none"` | No output tools: the server does not offer them, and the launcher installs no packages for them. Their code is still in the plugin; [`package-for-dist.py --no-output-tools`](packaging.md#leaving-out-the-output-tools) leaves that out too. |
+| `"opm"` | Default. Uses `opm.io.ecl` from an opm-common build or the `opm` package. Summary tools can read `ESMRY` when `SMSPEC` is absent. |
+| `"resdata"` | Uses [resdata](https://github.com/equinor/resdata). Summaries require `SMSPEC`/`UNSMRY`. |
+| `"none"` | Disables the output tools and skips their dependencies. To omit their code too, build with [`--no-output-tools`](packaging.md#leaving-out-the-output-tools). |
 
-The [launcher](packaging.md#the-launcher) reads the same file and installs
-`requirements-<reader>.txt` (the reader, numpy and matplotlib) with `--install-only` as well as
-on a normal start, and installs again when the value changes. `package-for-dist.py
---bundle-packages` bundles the packages of the reader the bundled configuration file names. When the reader or numpy or
-matplotlib cannot be imported, the server does not offer the output tools, and its instructions
-say why. A broken configuration file counts as `"opm"`.
+The [launcher](packaging.md#the-launcher) installs the selected reader, NumPy and
+Matplotlib, including on `--install-only`. For a [package installation](packaging.md#install-as-a-python-package)
+use the matching extra. At startup the server checks for the output extension,
+imports NumPy and the reader, and checks that it can locate Matplotlib. If a check
+fails, the server omits the whole group and explains why in its instructions.
 
 ### Local, cluster or both
 
-| `local.enabled` | `cluster` section | Result |
-|---|---|---|
-| true (or no file) | absent | Everything runs on this machine. `submit_job` and `submit_ensemble` also run here, as background processes in a pseudo-queue `local`. |
-| true | present | `run_deck` runs here; `submit_job` and `submit_ensemble` go to the cluster. |
-| false | present | Cluster only. |
+| `local.enabled` | `cluster` section | `run_deck` | `submit_job` and `submit_ensemble` |
+|---|---|---|---|
+| `true` (default) | absent | Local Flow | Local background processes in the built-in `local` queue |
+| `true` | present | Local Flow | Configured execution target |
+| `false` | present | Unavailable | Configured execution target |
 
-The server tells the model which of these applies: the sentence is appended to the server
-instructions the client reads at startup, and `list_queues` returns it as `mode` together with
-`cluster_configured` and `local_runs_enabled`. Without a cluster the instructions say so in
-capitals, and each `submit_job` result notes that the job ran on this machine.
+Check `list_queues` for `mode`, `cluster_configured`, `local_runs_enabled`, `hostname`
+and `scheduler`. Its `configuration_file` identifies the source of the **job target**.
+Without a `cluster` section this is `<built-in local default>` even if a file configures
+local Flow or the output reader. The [server log](#logging) records the loaded file.
 
 ### The `cluster` section
 
@@ -92,77 +93,85 @@ capitals, and each `submit_job` result notes that the job ran on this machine.
 | Key | Meaning |
 |---|---|
 | `scheduler` | `slurm`, `lsf` or `local` (no queueing system). Required. |
-| `hostname` | Host to reach with ssh, `host` or `user@host`. Leave it out to run the scheduler commands on this machine. One host per file. A hostname that ssh would only answer with its usage text (`@host`, `user@`, a leading `-`, blanks inside) is rejected when the configuration is read. |
-| `enforce_ssh_user` | `true`: ssh is run as `ssh <user>@<hostname>`, with the name of the user running the server on this machine: Python's `getpass.getuser()` (the environment variables `LOGNAME`, `USER`, `LNAME`, `USERNAME`), else what the operating system reports (`os.getlogin()`, which on Windows works without those variables). If neither gives a name, the cluster tools report a configuration error instead of running ssh without a user. The user name on the command line takes precedence over a `User` line in `ssh_config` or `~/.ssh/config`. `false` (default): ssh is given the hostname alone and picks the user as usual (a `User` line, else the local user name). Either way, a `hostname` of the form `user@host` is used as it is. |
-| `queues` | One entry per queue/partition: `name`, `cores_per_node` (required), and optionally `memory_gb_per_node`, `max_wall_time_minutes`, `description`, `submit_args` (extra `sbatch`/`bsub` arguments). |
-| `default_queue` | Queue used when a call names none. |
-| `flow_binary` | flow on the execution host. Default `flow`. |
-| `mpi_command` | Launcher prefix for more than one core. Default `["mpirun", "-np", "{cores}"]`. |
-| `setup_commands` | Shell lines run in the job script before flow, e.g. `module load …`. |
-| `work_dir` | Where output directories go when a call gives no `output_dir`. Default: `opm_flow_mcp_runs/` next to the deck. |
-| `path_map` | Optional `{"local", "remote"}` prefixes. A deck or output path below a `local` prefix is rewritten to the `remote` one; the longest prefix wins; drive letters compare case-insensitively and `\` becomes `/`. A path that is already absolute on the server passes through. |
-| `python` | No longer used: file access on the host uses `ls`, `tail` and `mkdir`, not Python. Still accepted so older configuration files load. |
-| `login_shell` | `true` (default): every command on the host runs as `bash -lc '<command>'`, i.e. in a bash login shell. The shell sshd starts for a command is not a login shell, and on many clusters it has neither the scheduler (`bsub`, `bqueues`, `sbatch`, …) nor the module system on its `PATH` (`ssh host bqueues` says "command not found" while `ssh host 'bash -lc "bqueues"'` works). It also makes the commands independent of the account's own shell (csh/tcsh). `false`: pass the command to the remote shell as it is. |
-| `shell_init` | A shell line run before every remote command, inside the login shell (e.g. `module load lsf`). |
-| `ssh_options` | Options for the connection, written as on the ssh command line; default `["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]`. They take precedence over the ssh configuration files. Supported are `-o Key=Value` (any key of an ssh configuration file), `-p` (Port), `-i` (IdentityFile), `-l` (User), `-J` (ProxyJump), `-A`/`-a` (ForwardAgent) and, without effect, `-q`, `-T`, `-x`, `-n`. Any other option is rejected when the configuration is read: there is no ssh command line it could go on (see below). |
-| `ssh_config` | Optional ssh configuration file, for example with the `Host` entry of the cluster (`HostName`, `User`, `ProxyJump`, …; `User` is overridden by `enforce_ssh_user`). A relative path is relative to the plugin root (the folder that holds `opm_flow_mcp/`, the project directory in a checkout), like `local.flow_binary`. The file must exist, otherwise the configuration is rejected. It is read instead of `~/.ssh/config` and `/etc/ssh/ssh_config` (as with `ssh -F <file>`). [package-for-dist.py](packaging.md#bundling-the-ssh-configuration) puts the file into the plugin. |
-| `ssh_command` | No longer used: the server does not run the ssh program. Still accepted so older configuration files load. |
-| `command_timeout_seconds` | Timeout for each scheduler/ssh command. Default 60. |
+| `hostname` | SSH destination as `host` or `user@host`. Omit it to run commands on the server machine. The parser rejects empty user or host parts, embedded whitespace and leading `-`. |
+| `queues` | Required nonempty list. Each queue needs a unique `name` and positive integer `cores_per_node`. Optional keys are `memory_gb_per_node`, `max_wall_time_minutes`, `description` and `submit_args` (extra arguments to `sbatch` or `bsub`). |
+| `default_queue` | Must name a configured queue. A single queue is the implicit default. With several queues and no default, pass `queue` on each submission. |
+| `flow_binary` | Flow on the execution host. Defaults to `flow` even when `local.flow_binary` is set. |
+| `mpi_command` | Prefix for more than one core. Defaults to `["mpirun", "-np", "{cores}"]`. The server substitutes the requested core count. |
+| `setup_commands` | List of shell lines run before Flow in the job script and when querying cluster Flow options. |
+| `work_dir` | Base directory on the execution host for jobs with no `output_dir`. Defaults to `opm_flow_mcp_runs/` next to the deck. |
+| `path_map` | List of `{"local": "H:", "remote": "/reservoir"}` prefix pairs. The remote prefix must be absolute. See [Finding job output](clusters.md#finding-job-output). |
+| `command_timeout_seconds` | Default timeout for individual commands on the execution host, in seconds (60 by default). Job wall time and the wait in `job_status` are separate. |
+| `login_shell` | Defaults to `true`. Runs remote commands via `bash -lc` to pick up the login environment, including scheduler commands and modules. Set to `false` to use the remote shell directly. |
+| `shell_init` | Shell line run before each remote command, for example `module load lsf`. |
+| `enforce_ssh_user` | Defaults to `false`. Set to `true` to use the local account name for a bare hostname. An explicit `user@host` always takes precedence. |
+| `ssh_config` | Existing SSH configuration file to read in place of the usual user and system files. Relative paths resolve from the plugin root. The [packaging script](packaging.md#bundling-the-ssh-configuration) copies this file into the zip. |
+| `ssh_options` | List of SSH-style arguments. Defaults to `["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]`. A supplied list replaces the defaults. |
+| `python`, `ssh_command` | Accepted for compatibility with old files. Both are unused. |
 
-### How the ssh connection is made
+### How the SSH connection is made
 
-The server connects with the Python package [fabric](https://www.fabfile.org/) (paramiko
-underneath); the `ssh` program is not run and need not be installed. One connection is opened
-for the first command and used for all the following ones, and it is opened again when it was
-lost. The `command: ssh …` line of an error message is the ssh command that does the same, to
-try by hand in a terminal.
+The server uses [Fabric](https://www.fabfile.org/) and Paramiko. It opens a connection
+on the first remote command and reuses it, with a 30-second keepalive. After losing the
+connection it can reconnect for the next command. The `ssh` command printed in errors
+is for troubleshooting in a terminal.
 
-- **Configuration.** `~/.ssh/config` and `/etc/ssh/ssh_config` are read (or `ssh_config`
-  instead). Of the keys in them, these have an effect:
-  `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `ProxyCommand`, `ConnectTimeout`
-  and `ForwardAgent`. Other keys (for example `Include`, `IdentitiesOnly`, `ControlMaster`,
-  `StrictHostKeyChecking`, `Match exec`) are read and ignored.
-- **Login.** With a key: an ssh agent, a key named with `IdentityFile`, or a default key file
-  (`~/.ssh/id_ed25519`, …). Nobody can type a password or the passphrase of a key, and none is
-  asked for; the connection fails at once instead (what `BatchMode=yes` does for ssh).
-- **Host keys.** The key of the host is not checked against `known_hosts`: any host key is
-  accepted, and nothing is written to `known_hosts`. The network between this machine and the
-  host is taken to be safe.
+**Login.** Use an SSH agent or a key that the server can use without a prompt. A user
+specified in `hostname` wins. Otherwise `enforce_ssh_user` uses `getpass.getuser()`
+(which checks `LOGNAME`, `USER`, `LNAME` and `USERNAME`) and falls back to `os.getlogin()`.
+If both fail, cluster tools report a configuration error. Without enforcement, Fabric
+uses the configured SSH user or its default user.
+
+**Options.** The runner converts `ssh_options` to configuration lines and reads them
+before `~/.ssh/config` and `/etc/ssh/ssh_config`, or before the file named by
+`ssh_config`. Use `-o Key=Value`, `-p` (port), `-i` (identity file), `-l` (user),
+`-J` (jump host) and `-A` or `-a` (agent forwarding). The flags `-q`, `-T`, `-x`
+and `-n` have no effect. Other command-line flags are rejected.
+
+Fabric uses `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `ProxyCommand`,
+`ConnectTimeout` and `ForwardAgent`. Accepting a configuration line does not guarantee
+OpenSSH behaviour. For instance, `Include` files are not expanded. Use trusted
+configuration files because Paramiko can evaluate `Match exec` locally.
+
+**Host keys.** The runner accepts host keys without checking or updating `known_hosts`.
+Setting `StrictHostKeyChecking` in the SSH options does not enable verification here.
 
 ## Environment variables
 
 | Variable | Meaning |
 |---|---|
-| `OPM_MCP_CONFIG` | The configuration file (see [above](#the-configuration-file)). `--config FILE` on the command line wins. Default: none, everything runs on this machine. |
-| `OPM_FLOW_BINARY` | The flow executable. `local.flow_binary` in the configuration file takes precedence. Default: `../build/opm-simulators/bin/flow`, relative to this project, and if that does not exist, `flow` on `PATH`. |
-| `OPM_OPMI_BINARY` | The opmi executable. Default: `../build/opm-common/bin/opmi`, and if that does not exist, `opmi` on `PATH`. |
-| `OPM_MCP_WORKDIR` | Where run directories go when `run_deck` gets no `output_dir`. Default: `$TMPDIR/opm_flow_mcp`. |
-| `OPM_MCP_DATA_DIR` | Default place for the log file, the job store and `config.json`. `scripts/launch.py` sets it to its data directory. Unset: the project directory. |
-| `OPM_MCP_LOG_FILE` | The log file. Default: `logs/opm_flow_mcp.log` in the data directory. It rotates at 10 MB and keeps 5 old files. |
-| `OPM_MCP_LOG_LEVEL` | `INFO` by default. `DEBUG` also logs full tool results and opmi's stderr. |
-| `OPM_MCP_JOB_STORE` | Where submitted jobs are remembered. Default: `opm_flow_mcp_jobs.json` next to the log file. |
-| `OPM_PYTHON_PATH` | Where to find the `opm` Python package (with `output_reader` `"opm"`), as a list separated by `os.pathsep`. Default: `../build/opm-common/python`. |
+| `OPM_MCP_CONFIG` | Path to the [configuration file](#the-configuration-file). An explicit `--config FILE` overrides it. |
+| `OPM_FLOW_BINARY` | Local Flow executable. `local.flow_binary` takes precedence. |
+| `OPM_OPMI_BINARY` | Local `opmi` executable for validation. |
+| `OPM_MCP_WORKDIR` | Base for `run_deck` and built-in local job directories. Defaults to `opm_flow_mcp/` under the system temporary directory. An explicit `output_dir` wins. |
+| `OPM_MCP_DATA_DIR` | Base for logs and automatic `config.json` lookup. The launcher sets it to its [data directory](packaging.md#the-launcher). Without it, direct server starts default to the directory containing `opm_flow_mcp/` for logs and skip automatic config lookup. |
+| `OPM_MCP_LOG_FILE` | Defaults to `logs/opm_flow_mcp.log` under the data directory. Rotates at 10 MiB and keeps five backups. |
+| `OPM_MCP_LOG_LEVEL` | Defaults to `INFO`. `DEBUG` adds abbreviated results, validator stderr and commands. |
+| `OPM_MCP_JOB_STORE` | JSON job registry. Defaults to `opm_flow_mcp_jobs.json` next to the log file. |
+| `OPM_PYTHON_PATH` | Directories to search for the `opm` Python package before trying an installed copy. Separate entries with `os.pathsep`. Defaults to `../build/opm-common/python` relative to the project. |
 
 ### How flow and opmi are found
 
-An explicitly configured path wins; a bare name in it is looked up on `PATH`. Without one, the
-server uses the build directory next to the project (`../build/opm-simulators/bin/flow`,
-`../build/opm-common/bin/opmi`), and if that does not exist, `flow` or `opmi` on `PATH`. A path
-that does not exist is kept as it is, so the error message names it.
+For each executable the server first tries the configured path or looks up a configured
+bare name on `PATH`. With no override it checks `../build/opm-simulators/bin/flow` and
+`../build/opm-common/bin/opmi` relative to the project, then searches `PATH`. If an
+explicit path is missing, the error identifies that path. See
+[Validating a deck](simulations.md#validating-a-deck) for the fallback when `opmi`
+is unavailable.
 
 ## Logging
 
-The server uses Python's standard `logging` module. It writes to the log file only, because
-stdout carries the MCP protocol. It logs:
+The server writes to a rotating file and reports its location on stderr. The launcher
+keeps pip output in a separate `install.log`. Stdout carries only MCP messages.
 
-- **Each tool call:** a numbered line with the arguments, then one line with the outcome and
-  duration. Outcomes are `valid=…`, `state=… progress_percent=…`, `run_id=…` and similar.
-  Failures are logged at WARNING, and unexpected crashes with a traceback.
-- **opmi:** each run, with its exit code and duration.
-- **flow:** each start, with pid, deck, output directory and command line, and each exit, with
-  exit code, wall time and the path to flow's stdout log. Non-zero exits are logged at WARNING.
-- **The MCP SDK:** its warnings and errors.
-- **The server:** when it starts and when it shuts down, and the configuration it uses.
+- Each tool invocation gets a call number, arguments, outcome and duration. Arguments
+  and debug results are truncated after 2,000 characters. Raw PNG bytes are omitted.
+- Validation logs the command, exit code and duration. An invalid deck can be a
+  successful tool call with `valid=false`.
+- Direct runs log the process ID, deck, output directory, command line, exit code,
+  elapsed time and path to Flow's stdout log. Nonzero exits are warnings.
+- The log includes configuration and lifecycle events, job submissions, MCP SDK
+  diagnostics, expected tool errors and tracebacks for unexpected failures.
 
 ```text
 2026-11-11 13:14:07,183 INFO    [MainThread] opm_flow_mcp: call #2 validate_deck ok after 0.065 s: valid=False failed_stage=parse_deck return_code=1

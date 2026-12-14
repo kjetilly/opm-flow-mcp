@@ -23,8 +23,8 @@ from . import plots, results
 CasePath = Annotated[
     str | None,
     Field(
-        description="Output case: any output file (e.g. /out/CASE.EGRID or CASE.UNRST), the case base "
-        "path without suffix, or an output directory holding one EGRID "
+        description="A local case file (e.g. /out/CASE.EGRID or /out/CASE.UNRST), the case base "
+        "path without suffix, or a directory holding exactly one EGRID "
         "(alternative to run_id)."
     ),
 ]
@@ -104,7 +104,8 @@ async def output_inventory(
     Returns the output files found, the unit system, grid dimensions (and whether the model
     is 2D, with the slice to plot), static INIT arrays (PORO, PERMX, DEPTH, ...), restart
     report steps with dates and days, the cell arrays in the last restart step (PRESSURE,
-    SWAT, SGAS, RS, ...), the wells and their connections, and the summary keys.
+    SWAT, SGAS, RS, ...), wells and connections, as available. Summary keys are listed
+    only when SMSPEC is present.
     """
     args = drop_none(
         run_id=run_id,
@@ -137,7 +138,7 @@ async def extract_summary(
     output_file: OutputFile = None,
     max_inline_values: MaxInline = results.DEFAULT_MAX_INLINE_VALUES,
 ) -> dict[str, Any]:
-    """Extract summary time series (field/group/well/region vectors) from SMSPEC/UNSMRY.
+    """Extract summary time series from SMSPEC/UNSMRY or, with the opm reader, ESMRY.
 
     Returns time in days, ISO dates, units, values and per-key statistics (min/max/mean/
     first/last). With output_file, also writes a table with TIME, DATE and one column per
@@ -202,8 +203,9 @@ async def extract_cell_data(
     """Extract per-cell simulation results (restart or INIT arrays) as a table.
 
     Select cells with cells, box, or slice_axis/slice_index; by default all active cells are
-    returned. Each row has I, J, K, ACTIVE_INDEX, the cell centre coordinates and one column
-    per array. Also returns units, the report step/date/day of each array and statistics.
+    returned. Each row has one-based I, J, K, zero-based ACTIVE_INDEX (-1 if inactive),
+    optional cell centre coordinates and array values. Includes statistics, units where
+    known and the report step, date and day for restart arrays.
     With output_file, the table is written as .csv, .json or .npz.
     """
     args = drop_none(

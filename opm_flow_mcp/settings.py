@@ -1,4 +1,4 @@
-"""Locations the server takes from environment variables (see the package docstring)."""
+"""Resolve server paths and settings from the configuration file and environment variables."""
 
 from __future__ import annotations
 

@@ -3,10 +3,10 @@ Standard-IO MCP (Model Context Protocol) server for OPM Flow, built on the offic
 `mcp` Python SDK (MCPServer). Run with `uv run opm-flow-mcp`.
 
 Tools:
-  validate_deck      - run `opmi` (opm-common) on a deck and report errors
+  validate_deck      - validate locally with `opmi` or, if allowed, a Flow dry run
   run_deck           - launch `flow` on a deck (in the background by default)
   simulation_status  - parse the .DBG file to report the current progress of a simulation
-  simulation_result  - parse the .DBG file to extract the final results of a simulation
+  simulation_result  - read the latest report and available statistics from the .DBG file
   cancel_run         - stop a simulation started by run_deck
   output_inventory   - list the grid, INIT/restart arrays, report steps and summary keys
   extract_summary    - summary time series (FOPR, WBHP:PROD, ...) inline or as CSV/JSON/NPZ
@@ -40,22 +40,23 @@ module to a rotating log file, together with flow/opmi process starts and exits.
 stdout is reserved for protocol messages.
 
 Configuration (environment variables):
-  OPM_FLOW_BINARY   path to the flow executable (local.flow_binary in the configuration file
-                    takes precedence; a relative one there is relative to the plugin root)
-                    (default: ../build/opm-simulators/bin/flow relative to this file)
+  OPM_FLOW_BINARY   local Flow executable, overridden by local.flow_binary
+                    (default ../build/opm-simulators/bin/flow relative to the project, then PATH)
   OPM_OPMI_BINARY   path to the opmi executable used by validate_deck
-                    (default: ../build/opm-common/bin/opmi relative to this file)
-  OPM_MCP_WORKDIR   directory in which per-run output directories are created when
-                    no output_dir is given (default: system temp dir)
-  OPM_MCP_LOG_FILE  log file path (default: logs/opm_flow_mcp.log next to this file)
-  OPM_MCP_LOG_LEVEL log level, e.g. DEBUG to also log full tool results (default: INFO)
+                    (default ../build/opm-common/bin/opmi relative to the project, then PATH)
+  OPM_MCP_WORKDIR   base for direct runs and built-in local jobs without output_dir
+                    (default opm_flow_mcp/ under the system temporary directory)
+  OPM_MCP_DATA_DIR  data directory set by the launcher, also searched for config.json
+  OPM_MCP_LOG_FILE  defaults to logs/opm_flow_mcp.log under the data directory or project root
+  OPM_MCP_LOG_LEVEL log level (default INFO). DEBUG adds abbreviated tool results.
   OPM_PYTHON_PATH   directories holding the opm Python package (os.pathsep separated;
                     default: ../build/opm-common/python relative to the project)
   OPM_MCP_CONFIG    (or --config FILE on the command line, which wins)
                     JSON configuration file with three optional keys (see config.example.json):
                     "local" {"enabled": true|false, "flow_binary": path}, "cluster" (host,
                     scheduler, queues, path mapping) and "output_reader" ("opm", "resdata" or
-                    "none"). Default: none = local runs only, output read with opm.
+                    "none"). Without an explicit file the server checks OPM_MCP_DATA_DIR/config.json.
+                    With no configuration, runs and jobs are local and the default reader is opm.
   OPM_MCP_JOB_STORE JSON file in which submitted jobs are remembered across restarts
                     (default: opm_flow_mcp_jobs.json next to the log file)
 """
@@ -176,8 +177,9 @@ async def validate_deck(
 
     The deck is parsed and the EclipseState, Schedule and SummaryConfig are built, without
     running a simulation. Returns valid=true/false, the error message, the stage at which
-    validation failed and any log messages. If opmi is not installed, the deck is validated
-    with a dry run of flow instead (`validator` in the result says which one was used).
+    validation failed and any log messages. Validation needs a locally readable deck.
+    If opmi is unavailable and local runs are enabled, the server tries a Flow dry run.
+    The `validator` field identifies which executable performed the check.
     """
     args = _drop_none(deck_path=deck_path, timeout_seconds=timeout_seconds)
     return await _invoke("validate_deck", simulation_tools.tool_validate_deck, args)
@@ -229,8 +231,9 @@ async def simulation_status(
 ) -> dict[str, Any]:
     """Report the current status of an OPM Flow simulation by parsing its .DBG file.
 
-    Returns the state (starting/initializing/running/completed/failed), current simulated
-    day and date, report step, progress percentage and message counts.
+    Poll while the state is starting, initializing or running. Other states are completed,
+    dry_run_completed, failed, exited and cancelled. A log without a process handle may
+    give running_or_interrupted. Progress, step dates and message counts depend on the log.
     """
     args = _drop_none(
         run_id=run_id, dbg_path=dbg_path, deck_path=deck_path, output_dir=output_dir
@@ -247,11 +250,12 @@ async def simulation_result(
     deck_path: DeckLocator = None,
     output_dir: OutputDirLocator = None,
 ) -> dict[str, Any]:
-    """Extract the final results of an OPM Flow simulation from its .DBG file.
+    """Read the latest results of an OPM Flow simulation from its .DBG file.
 
     Returns the last well report (production, injection and cumulative totals per
     field/group/well), end-of-simulation performance statistics (timesteps, Newton/linear
-    iterations, timings) and the error summary.
+    iterations, timings) and the error summary when available. Check complete for the
+    end-of-simulation marker before treating the report as final.
     """
     args = _drop_none(
         run_id=run_id, dbg_path=dbg_path, deck_path=deck_path, output_dir=output_dir
@@ -267,9 +271,9 @@ async def cancel_run(
 ) -> dict[str, Any]:
     """Stop a simulation started by run_deck.
 
-    flow gets SIGTERM and, if it is still running 10 s later, SIGKILL. Returns the run's process
-    information and its status, which is then 'cancelled'. Output written before it stopped stays
-    in the output directory. A run that has already ended is left as it is.
+    On POSIX, Flow's process group gets SIGTERM and, if Flow is still running 10 s later,
+    SIGKILL. On Windows the server targets the Flow process directly. Returns the process
+    information and status. Existing output and already finished runs are left in place.
     """
     return await _invoke(
         "cancel_run", simulation_tools.tool_cancel_run, {"run_id": run_id}
@@ -319,8 +323,8 @@ async def submit_job(
     deck_path: Annotated[
         str,
         Field(
-            description="Path to the .DATA deck as seen from this machine; it is "
-            "translated to the cluster's path with the configured path map."
+            description="Path to the .DATA deck on this machine (translated with path_map) "
+            "or an absolute path on the execution host."
         ),
     ],
     cores: JobCores,
@@ -369,7 +373,8 @@ async def submit_ensemble(
     output_dir: Annotated[
         str | None,
         Field(
-            description="Base output directory; each member writes to <output_dir>/<CASE>. "
+            description="Base output directory. Members write to <output_dir>/<CASE>, "
+            "with a numbered suffix for repeated case names. "
             "Default: a fresh directory per member under the configured work_dir."
         ),
     ] = None,
@@ -381,7 +386,8 @@ async def submit_ensemble(
 
     Returns an ensemble_id, the job_ids and the configuration of every submitted member.
     Members that could not be submitted are listed under failures with the full error; the
-    others are still submitted. job_status accepts the ensemble_id as well as single job ids.
+    others are still submitted. If none succeed the tool reports an error. job_status
+    accepts the ensemble_id as well as single job ids.
     """
     args = _drop_none(
         deck_paths=deck_paths,
@@ -417,9 +423,9 @@ async def job_status(
 ) -> dict[str, Any]:
     """Report the state of a submitted job: pending, running, completed, failed, cancelled or unknown.
 
-    Includes the scheduler's own state and reason, the exit code, and for jobs that did not end
-    well the job log. If job_id is not a job submitted through this server, found=false is
-    returned together with the list of jobs from this server that are still pending or running.
+    Includes the scheduler state, reason and exit code when available. For failed, cancelled
+    or unknown jobs the server tries to include the last 6000 bytes of the job log.
+    An unrecognised ID returns found=false with known IDs and jobs without a final state.
     With timeout_seconds > 0 the call waits for the job to finish (timed_out=true if it did
     not). Clients that support MCP tasks can run a waiting call as a task and poll it.
     """
@@ -455,13 +461,13 @@ async def cancel_job(
 @mcp.tool()
 async def list_job_output_files(
     job_id: Annotated[
-        str, Field(description="Job id from submit_job or submit_ensemble.")
+        str, Field(description="One job ID, including a single ensemble member.")
     ],
 ) -> dict[str, Any]:
     """List the files in the output directory of a submitted job, with sizes and modification times.
 
-    Paths are given as they are on the cluster and, where the path map covers them, as they
-    appear on this machine (local_path), ready for output_inventory / extract_* / plot_*.
+    Each entry gives the execution host's path. Remote entries also give local_path when
+    path_map covers the directory. Output tools need a locally readable file.
     """
     return await _invoke(
         "list_job_output_files",
@@ -490,8 +496,8 @@ async def flow_options(
 ) -> dict[str, Any]:
     """List the command line options the flow executable supports, from `flow --help-all`.
 
-    Each option has its name (as used in extra_args: "--name=value"), value type, default and
-    description.
+    Returns the name and description, plus type, default and short form where available.
+    Pass options with values in extra_args as "--name=value".
     """
     args = _drop_none(where=where, pattern=pattern)
     return await _invoke("flow_options", job_tools.tool_flow_options, args)

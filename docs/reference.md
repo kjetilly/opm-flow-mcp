@@ -31,6 +31,26 @@ site, or build it as described in [Development](development.md#building-this-doc
    :members:
 ```
 
+## Output extension
+
+```{eval-rst}
+.. automodule:: opm_flow_mcp.ext.output
+```
+
+### `opm_flow_mcp.ext.output.tools`
+
+```{eval-rst}
+.. automodule:: opm_flow_mcp.ext.output.tools
+   :members:
+```
+
+### `opm_flow_mcp.ext.output.plots`
+
+```{eval-rst}
+.. automodule:: opm_flow_mcp.ext.output.plots
+   :members:
+```
+
 ### `opm_flow_mcp.ext.output.results`
 
 ```{eval-rst}
@@ -49,6 +69,13 @@ site, or build it as described in [Development](development.md#building-this-doc
 
 ```{eval-rst}
 .. automodule:: opm_flow_mcp.tools
+```
+
+### `opm_flow_mcp.tools.common`
+
+```{eval-rst}
+.. automodule:: opm_flow_mcp.tools.common
+   :members:
 ```
 
 ### `opm_flow_mcp.tools.simulation_tools`

@@ -1,13 +1,14 @@
 """
-Reading, extracting and plotting OPM Flow output files (EGRID, INIT, UNRST, SMSPEC/UNSMRY).
+Reading, extracting and plotting OPM Flow output files (EGRID, INIT, UNRST, SMSPEC/UNSMRY
+and, for summary tools with the opm reader, ESMRY).
 
 The binary files are read with the package that output_reader in the configuration file names
 (readers.py): the opm-common Python bindings (`opm.io.ecl`, from the `opm` package or a build
-tree), or resdata. Grid geometry is computed from COORD/ZCORN with numpy, and plots are drawn
-with matplotlib's object API (no pyplot state, so tools are thread-safe).
+tree), or resdata. Grid geometry is computed from COORD/ZCORN with NumPy. Plots use
+Matplotlib's object API.
 
-All functions take an `arguments` dict, return JSON-serialisable dicts and raise
-ToolError on bad input, like the tool implementations in ../../tools/.
+Tool implementations take the arguments and the local run registry. Inventory and extraction
+return dictionaries. Plots return a metadata dictionary and PNG bytes.
 
 numpy, matplotlib and the reader are optional packages (the `opm` and `resdata` extras): this
 module can be imported without them, and the server offers the output tools only when all
@@ -672,7 +673,7 @@ def _output_path(path: str, allowed: tuple[str, ...]) -> Path:
 
 
 def _write_table(path: Path, columns: dict[str, Any], meta: dict[str, Any]) -> None:
-    """Write equal-length columns as CSV, JSON (records + metadata) or NPZ."""
+    """Write equal-length columns as CSV, JSON (columns and metadata) or NPZ."""
     suffix = path.suffix.lower()
     names = list(columns)
     if suffix == ".csv":

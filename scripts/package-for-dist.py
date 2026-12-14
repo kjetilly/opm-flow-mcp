@@ -25,9 +25,9 @@ that a client such as Claude or Codex can install as it is. It holds:
                              the plugin root (flow/bin/flow), which is how the server reads it
     ssh_config               when CONFIG_JSON has cluster.ssh_config: a copy of the ssh
                              configuration file it names (a relative path is relative to this
-                             checkout, the plugin root of the server that runs from it). The
-                             server passes it to ssh as -F; cluster.ssh_config in the bundled
-                             configuration file is set to "ssh_config", relative to the plugin root
+                             checkout). The bundled configuration sets cluster.ssh_config to
+                             "ssh_config" relative to the plugin root. The Fabric runner reads
+                             that file in place of the usual user and system SSH configurations.
     site-packages/           with --bundle-packages: requirements.txt and, where pip finds a wheel,
                              requirements-<reader>.txt, installed
     bundle.json              with --bundle-packages: what site-packages/ was built for (Python
@@ -37,16 +37,16 @@ that a client such as Claude or Codex can install as it is. It holds:
 By default the Python packages are not in the zip, and nothing is installed to build it: the
 launcher installs them with pip into a virtual environment in the plugin's data directory at the
 first start, which needs network access and can take longer than a client waits for a server to
-start. Such a zip works on every platform and Python version (but flow from --flow only on the
-platform it was built for).
+start. This needs Python 3.12 or newer with venv and compatible packages. A bundled Flow
+executable also requires a matching platform.
 
 --bundle-packages installs the packages into the zip instead, so the first start needs neither pip
 nor network access. Compiled packages (numpy, matplotlib, pydantic-core, opm, resdata, ...) work
 only with the Python version and platform they were built for: those of --python (default: the
 Python that runs this script). Build one such zip per platform and Python version. At start-up the
 launcher uses the bundled packages with the Python that runs it if they fit, else with pythonX.Y
-from PATH (`py -X.Y` on Windows), and only when neither fits does it install the dependencies with
-pip, as without a bundle.
+from PATH (`py -X.Y` on Windows). It falls back to pip if neither fits or the configuration
+selects a different reader. A configuration requesting "none" accepts any bundled reader.
 
 --no-output-tools leaves the output tools out: the code that reads, extracts and plots the output
 files of a simulation (opm_flow_mcp/ext/output) is not in the zip, nor are the requirements files
@@ -54,8 +54,8 @@ of the readers, and neither the launcher nor --bundle-packages installs a reader
 matplotlib. The server from such a zip validates, runs and monitors simulations and tells the
 model that it has no output tools, whatever "output_reader" in CONFIG_JSON says.
 
---flow DIR bundles flow: DIR must hold the flow executable (as bin/flow, as flow, or as the only
-file called flow somewhere below) and everything it needs that is not on every machine that uses
+--flow DIR bundles flow. DIR must hold flow or flow.exe (under bin/, at the top level or as a
+unique match elsewhere) and everything it needs that is not on every machine that uses
 the plugin. Symbolic links are copied as the files they point to. The script lists the shared
 libraries flow loads from outside DIR and the operating system's own directories, since those have
 to be present on every such machine; a build tree usually has many, an install made relocatable
@@ -64,8 +64,8 @@ to be present on every such machine; a build tree usually has many, an install m
 With --bundle-packages, building needs network access for pip (or a pip configuration that points
 at a local index). Before it writes the zip, the script then starts the server from the staged
 plugin the way a client would (the mcp.json entry, with --python as the interpreter) and checks
-that it answers, that the configuration file loads and, with --flow, that the server uses the
-bundled flow (and whether flow runs here); --no-check skips this. Without --bundle-packages the
+that it answers and that the configuration file loads. With --flow and local runs enabled it
+also checks which Flow is used. --no-check skips these checks. Without --bundle-packages the
 server is not started (it would have to install the packages first).
 """
 
@@ -800,8 +800,8 @@ def build(args: argparse.Namespace) -> None:
             local_runs = config["local"].get("enabled", True) is not False
             if not local_runs:
                 bundled_lines.append(
-                    "NOTE: local.enabled is false, so the bundled flow only "
-                    "serves validate_deck when opmi is missing"
+                    "NOTE: local.enabled is false. Direct runs and Flow dry-run validation "
+                    "are disabled. validate_deck requires local opmi."
                 )
             foreign = foreign_libraries(stage / flow, stage / FLOW_DIR)
             if foreign:

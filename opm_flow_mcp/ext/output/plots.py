@@ -7,9 +7,8 @@ More plots of OPM Flow output, next to plot_cell_property and plot_summary of re
   tool_plot_cell_slices     several slices and/or report steps of a cell array on one colour scale
   tool_plot_grid_3d         3D view of the cells in a box and/or a value range
 
-Like results.py, the functions take an `arguments` dict, return (metadata, png bytes) and raise
-ToolError on bad input. matplotlib is imported inside the functions (it is optional and slow to
-import), and only its object API is used (no pyplot state, so the tools are thread-safe).
+The plot implementations take the arguments and local run registry and return metadata and
+PNG bytes. They import Matplotlib on demand and use its object API.
 """
 
 from __future__ import annotations

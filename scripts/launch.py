@@ -26,14 +26,14 @@ to the installation described above, with a warning.
     launch.py --data-dir DIR   where the environment, install.log and the server's logs go
     launch.py --config FILE    the server's configuration file (instead of $OPM_MCP_CONFIG);
                                its "output_reader" says what to install, also for --install-only
-    launch.py --quiet          print only errors
+    launch.py --quiet          suppress routine launcher and pip output on stderr
 
 The data directory is --data-dir, else $OPM_MCP_DATA_DIR, else a per-user directory
 (~/.local/share/opm-flow-mcp or $XDG_DATA_HOME/opm-flow-mcp, ~/Library/Application Support/
 opm-flow-mcp on macOS, %LOCALAPPDATA%\\opm-flow-mcp on Windows). The configuration file is
 --config, else $OPM_MCP_CONFIG, else config.json in the data directory if there is one, as for
-the server. stdout belongs to the MCP protocol, so everything this script and pip print goes to
-stderr and to install.log in the data directory.
+the server. The launcher writes diagnostics to stderr and records installation commands and
+their output in install.log. Server stdout belongs to the MCP protocol.
 """
 
 from __future__ import annotations
@@ -540,7 +540,9 @@ def main() -> None:
         'config.example.json); wins over OPM_MCP_CONFIG. Its "output_reader" '
         "(opm, resdata or none) says what to install for the output tools",
     )
-    parser.add_argument("--quiet", action="store_true", help="print only errors")
+    parser.add_argument(
+        "--quiet", action="store_true", help="suppress routine launcher and pip output"
+    )
     # For package-for-dist.py and bundle_python(): print this interpreter's fingerprint (JSON).
     parser.add_argument("--fingerprint", action="store_true", help=argparse.SUPPRESS)
     saved, sys.stdout = (

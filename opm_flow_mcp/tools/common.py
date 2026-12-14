@@ -44,8 +44,8 @@ DbgPath = Annotated[
 DeckLocator = Annotated[
     str | None,
     Field(
-        description="Path to the .DATA deck; the DBG is looked up as <output_dir or deck dir>/<DECK>.DBG "
-        "(alternative to run_id)."
+        description="Path to the .DATA deck (alternative to run_id). Look for files with "
+        "the deck's base name in output_dir or, if omitted, next to the deck."
     ),
 ]
 OutputDirLocator = Annotated[
@@ -55,7 +55,8 @@ OutputDirLocator = Annotated[
 ExtraArgs = Annotated[
     list[str] | None,
     Field(
-        description='Additional flow command line options, e.g. ["--threads-per-process=2"].'
+        description='Flow options starting with "--", e.g. ["--threads-per-process=2"]. '
+        "Set output_dir separately."
     ),
 ]
 

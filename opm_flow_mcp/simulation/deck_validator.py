@@ -1,5 +1,4 @@
-"""Deck validation with opmi (opm-common), which parses a deck without simulating it; without
-opmi, with a dry run of flow."""
+"""Local deck validation with opmi or, when local runs are enabled, a Flow dry run."""
 
 from __future__ import annotations
 
@@ -71,7 +70,7 @@ def check_opmi() -> Path:
 
 class DeckValidator:
     """Runs opmi on a deck through a runner and turns its output into a structured verdict.
-    When opmi is not installed, the deck is validated with a dry run of flow instead."""
+    If opmi is unavailable, a Flow dry run requires local runs to be enabled."""
 
     def __init__(self, runner: LocalRunner | None = None) -> None:
         self._run = runner or LocalRunner()
@@ -144,9 +143,8 @@ class DeckValidator:
     def flow_verdict(
         deck: Path, cmd: list[str], returncode: int, stdout: str, stderr: str
     ) -> dict[str, Any]:
-        """flow has no stage markers: the deck is valid if the dry run exits with 0. Error
-        messages are the paragraphs that start with "Error"; if flow failed without one, all it
-        printed is reported."""
+        """A zero exit code means the dry run passed. Collect diagnostic paragraphs or,
+        on failure without a recognised diagnostic, up to the last 4000 characters of output."""
         errors: list[str] = []
         warnings: list[str] = []
         current: list[str] | None = None

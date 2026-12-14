@@ -44,10 +44,6 @@ smartquotes = False
 myst_heading_anchors = 3
 myst_fence_as_directive = ["mermaid"]
 
-# The recorded protocol messages are shortened with `…`, which is not valid JSON; Pygments then
-# highlights them in relaxed mode, which is what we want, so that warning is not an error.
-suppress_warnings = ["misc.highlighting_failure"]
-
 # The docstrings are plain text with `code` in single backticks.
 default_role = "literal"
 autodoc_member_order = "bysource"
